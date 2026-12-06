@@ -114,7 +114,7 @@ def sluzby_klient(anotace):
         h.receive(m(t, "SessionStart"))
         h.fams[7].term = 4321           # okno terminálu (bez bind)
         h.receive(m(t + 1, "UserPromptSubmit", prompt="TAJNY-PROMPT-5c1e"))
-        h.receive(m(t + 70, "Stop"))
+        h.receive(m(t + 70, "Stop", background_tasks=[{}]))
         _cekej(app, 0.4)
         h.receive(m(t + 71, "PermissionRequest", tool_name="Bash"))
         _cekej(app, 0.2)

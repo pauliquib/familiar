@@ -3,13 +3,19 @@
 #
 # Volající hlásí události: udalost(session, druh, kontext) a zrus(session), když uživatel
 # odpověděl. Zda upozornit, rozhoduje čistá funkce pravidla() z configu, kontextu a historie:
-# jen když okno terminálu té session není aktivní, čekání až po prodlevě, dokončení jen
-# u dlouhého kola, tichý režim / soustředění / noční klid, rate limit.
+# jen když okno terminálu té session není aktivní, čekání až po prodlevě, dokončení s úlohami
+# na pozadí jen u dlouhého kola, tichý režim / soustředění / noční klid, rate limit.
+# Úplný konec (druh konec): Stop hlavního agenta bez běžících úloh na pozadí (background_tasks
+# z hooku nese běžící shelly i subagenty; když doběhnou, agent se probudí a přijde další Stop).
+# Agent pak čeká na další prompt, takže notifikace nevyprší sama, zavře ji až odpověď.
 # Notifikace té session se nahrazuje (replaces_id); akce „Přepnout do terminálu“ (i klik
 # na notifikaci) vyšle signál prepnout(pid), samotné přepnutí okna zařídí volající.
 # Text notifikace je jen jméno projektu, druh události, délka kola a název nástroje,
 # nikdy text promptu. Urgency je normal; critical (obchází systémové Nerušit) jen pro
 # čekání a jen s nalehave_kriticke = true. Výchozí hodnoty [upozorneni] jsou v config.py.
+#
+# Zvuk upozornění hraje přes prehraj_zvuk (zvukový přehled, familiar/zvuky_prehled.py: hlas okna,
+# hustota zvuků), když ho volající nastaví; profil [zvuky] profil = "ticho" zvuky upozornění vypne.
 #
 # QtDBus z Pythonu neumí poslat uint (int jde jako „i“, QDBusArgument << int jako „q“),
 # proto se Notify volá přes metaobjekt QDBusInterface z introspekce serveru: Plasma má
@@ -21,15 +27,16 @@ from collections import deque
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QObject, QProcess, Qt, QTimer, SLOT, Signal, Slot
 from PySide6.QtDBus import QDBusArgument, QDBusConnection, QDBusInterface
 
-from familiar import config
+from familiar import config, zvuky_prehled
 
-DRUHY = DOKONCENO, POVOLENI, OTAZKA, CHYBA, COMPACT = config.DRUHY_UPOZORNENI
+DRUHY = DOKONCENO, KONEC, POVOLENI, OTAZKA, CHYBA, COMPACT = config.DRUHY_UPOZORNENI
 CEKANI = {POVOLENI, OTAZKA}     # Claude stojí, dokud uživatel neodpoví
+TRVALE = CEKANI | {KONEC}       # notifikace nevyprší sama, zavře ji až odpověď uživatele
 SADY = config.SADY_ZVUKU
 V_TICHU = config.V_TICHU
 VYCHOZI = config.UPOZORNENI     # zvuky (bool), sada, hlasitost 0–100, druhy, nocni_klid "22:00-07:00" …
 
-TEXTY = {DOKONCENO: "Hotovo", POVOLENI: "Čeká na povolení", OTAZKA: "Má otázku",
+TEXTY = {DOKONCENO: "Hotovo", KONEC: "Vše hotovo, čeká na tebe", POVOLENI: "Čeká na povolení", OTAZKA: "Má otázku",
          CHYBA: "Kolo skončilo chybou", COMPACT: "Zhušťuje kontext"}
 NORMAL, KRITICKA = 1, 2         # urgency (0 = low)
 AKCE = "terminal"
@@ -56,20 +63,12 @@ def nastaveni(cfg):
     n = {**VYCHOZI, **sek}
     n["vlastni"] = {**VYCHOZI["vlastni"], **(sek.get("vlastni") or {})}
     n["ticho"] = bool(cfg.get("tichy") or cfg.get("soustredeni"))
+    if (cfg.get("zvuky") or {}).get("profil") == "ticho":     # profil zvukového přehledu umlčí i upozornění
+        n["zvuky"] = False
     return n
 
 
-def v_okne(okno, ted):
-    """Je místní čas ted (epoch) v okně "HH:MM-HH:MM"? Přes půlnoc funguje; prázdné či vadné = ne."""
-    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", okno or "")
-    if not m:
-        return False
-    od, do = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
-    lt = time.localtime(ted)
-    x = lt.tm_hour * 60 + lt.tm_min
-    if od == do:
-        return False
-    return od <= x < do if od < do else x >= od or x < do
+v_okne = zvuky_prehled.v_okne      # "HH:MM-HH:MM" (noční klid), sdílí zvukový přehled
 
 
 def pravidla(druh, kontext, nast, ted, historie=()):
@@ -113,13 +112,18 @@ def _doba(s):
 
 
 def text_pro(druh, kontext):
-    """Tělo notifikace: druh, délka kola, název nástroje – nic z promptu."""
+    """Tělo notifikace: druh, délka kola, název nástroje, počet úloh na pozadí – nic z promptu."""
     text = TEXTY[druh]
     nastroj = kontext.get("nastroj")
     if druh == POVOLENI and isinstance(nastroj, str) and _NASTROJ_RE.fullmatch(nastroj):
         text += f": {nastroj}"
     if druh == DOKONCENO and kontext.get("trvani_s"):
         text += f" za {_doba(kontext['trvani_s'])}"
+    pozadi = kontext.get("pozadi")
+    if druh == DOKONCENO and isinstance(pozadi, int) and pozadi > 0:
+        text += f", na pozadí běží ještě {pozadi}"
+    if druh == KONEC and kontext.get("trvani_s"):
+        text += f" (kolo {_doba(kontext['trvani_s'])})"
     return text
 
 
@@ -150,7 +154,7 @@ def druh_udalosti(ev):
     if d.get("agent"):
         return None             # subagenti se hlásí přes hlavního agenta
     if k == "agent.done":
-        return DOKONCENO
+        return DOKONCENO if d.get("background") else KONEC
     if k == "agent.waiting":
         return OTAZKA if d.get("why") == "question" else POVOLENI
     if k == "agent.failed":
@@ -391,6 +395,7 @@ class Upozorneni(QObject):
         self.dbus.na_akci, self.dbus.na_zavreni = self._akce, self._zavreno
         self.prehravac = prehravac if prehravac is not None else Prehravac(self)
         self.cas = cas
+        self.prehraj_zvuk = None    # f(session, druh, cesta, hlasitost): zvukový přehled (hlas okna), jinak přehrávač
         self.ikona = IKONA
         self.ids = {}               # session → id zobrazené notifikace
         self.notif = {}             # id → (session, pid)
@@ -437,7 +442,7 @@ class Upozorneni(QObject):
         self.historie.append((ted, session, druh))
         if notif:
             args = argumenty_notify(self.ids.get(session, 0), self.ikona, k.get("jmeno") or NAZEV,
-                                    text_pro(druh, k), urgence(druh, self.nast), 0 if druh in CEKANI else -1)
+                                    text_pro(druh, k), urgence(druh, self.nast), 0 if druh in TRVALE else -1)
             nid = self.dbus.zobraz(args)
             if nid:
                 old = self.ids.get(session)
@@ -445,7 +450,14 @@ class Upozorneni(QObject):
                     self.notif.pop(old, None)
                 self.ids[session], self.notif[nid] = nid, (session, k.get("pid"))
         if zvuk:
-            self.prehravac.prehraj(zvuk_pro(druh, self.nast), self.nast["hlasitost"])
+            cesta, hl = zvuk_pro(druh, self.nast), self.nast["hlasitost"]
+            try:
+                hraje = self.prehraj_zvuk is not None and self.prehraj_zvuk(session, druh, cesta, hl)
+            except Exception:
+                lg.exception("zvuk upozornění přes zvukový přehled selhal")
+                hraje = False
+            if not hraje:
+                self.prehravac.prehraj(cesta, hl)
         return duvod
 
     def oznam(self, titulek, text):

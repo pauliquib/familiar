@@ -8,7 +8,8 @@
 # Režim perch (výchozí, kde to backend oken umí, familiar/okna.py): každá postavička má malé
 # okno, které na horní hranu jejího terminálu posadí KWin skript perch.js (KDE), rozšíření
 # GNOME Shellu (týž perch.js) nebo na X11 sám daemon (rozmisteni.py, Perches.umistovac).
-# Klik přepne na terminál.
+# Klik přepne na terminál. Okna titulku (vrstva titulek, [titulek] zapnuto) přes titulkové lišty
+# terminálů drží Perches.titulky (familiar/titulek_okno.py, docs/titulky.md).
 # Režim dock: jedno okno, přesouvá se tažením, dvojklik otevře panel nálady.
 # Pravé tlačítko na postavičce i ikona v liště otevřou nabídku (familiar/nabidka.py).
 #
@@ -30,13 +31,13 @@
 # šťouchne, tažení přesouvá okno (startSystemMove až po pohybu), dvojklik otevře panel.
 import argparse, fcntl, glob, json, logging, os, signal, socket, sys, time
 
-from PySide6.QtCore import ClassInfo, QEvent, QObject, QPoint, QRect, QSocketNotifier, Qt, QTimer, Slot
+from PySide6.QtCore import ClassInfo, QEvent, QObject, QPoint, QPointF, QRect, QSocketNotifier, Qt, QTimer, Slot
 from PySide6.QtDBus import QDBusConnection
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QRegion, qRgba
 from PySide6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
 
 import familiar
-from familiar import bublina as bubliny, config, log, paths, pohyb
+from familiar import bublina as bubliny, config, log, paths, pohyb, vzhled
 from familiar.hub import FADE_STEPS, Hub
 
 FLAGS = Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -118,6 +119,47 @@ def picture(hub_, frame, mirror=False):
 IMAGES = Images()
 
 
+def obraz_snimku(hub_, frame, mirror, scale, dpr, vz):
+    """(obraz, stín nebo None) snímku pro kreslení. Bez ostrého škálování a stínu jde snímek přímo
+    (painter ho nejbližším sousedem roztáhne, jako dřív); jinak obraz v cílové velikosti z cache
+    vzhled.SPRITY (klíč: snímek, měřítko, dpr, zrcadlení). Celočíselný poměr se neměří jinak."""
+    ostre = vz["skalovani"] == "ostre" and not vzhled.celociselne(scale * dpr)
+    if not (ostre or vz["stin"]):
+        return picture(hub_, frame, mirror), None
+    skin, klic = frame[0], (frame[1:], mirror, scale, dpr, ostre)
+    img = vzhled.SPRITY.get(skin, klic, lambda: vzhled.ostre_obraz(picture(hub_, frame, mirror), scale, dpr, ostre))
+    if not vz["stin"]:
+        return img, None
+    stin = vzhled.SPRITY.get(skin, ("stin",) + klic, lambda: vzhled.stin_obraz(
+        img, vzhled.STIN_ROZMAZ * scale * dpr, max(1, round(vzhled.STIN_POSUN * scale * dpr))))
+    return img, stin
+
+
+def kresli_snimek(p, hub_, frame, mirror, rect, scale, vz, dpr):
+    """Postavička do rect (logické px): nejdřív měkký stín (krytí vzhled.STIN_KRYTI), pak snímek."""
+    img, stin = obraz_snimku(hub_, frame, mirror, scale, dpr, vz)
+    if stin is not None:
+        p.save()
+        p.setOpacity(p.opacity() * vzhled.STIN_KRYTI)
+        p.drawImage(rect, stin)
+        p.restore()
+    p.drawImage(rect, img)
+
+
+def _vzhled(cfg):
+    """Volby [vzhled] pro kreslení; v soustředění postavička stojí, tedy se ani nepřechází."""
+    vz = dict(cfg.get("vzhled", vzhled.PIXEL))
+    vz["prechody"] = bool(vz["prechody"]) and not cfg["soustredeni"]
+    return vz
+
+
+def _nastyl_bubliny(b, vz):
+    """Styl bubliny podle [vzhled] (bublina.py ho zná od set_vzhled; starší bublina ho nemá)."""
+    nastav = getattr(b, "set_vzhled", None)
+    if nastav is not None:
+        nastav(vz["styl"])
+
+
 # --- vrstvy u postavičky: měřič kontextu, pomocníci, bublina ---------------------------
 
 METER_W, METER_H = 4, 12    # baterka měřiče v pixelech skinu (s obrysem a čepičkou)
@@ -189,9 +231,12 @@ def rozvrh(size, scale, vnitrni, meric, sloty, mini):
     return total, H, char, mr, out
 
 
-def kresli_meric(p, r, s, meric):
-    """Pixelová baterka: čepička, obrys a náplň zdola podle procent (barva podle úrovně)."""
+def kresli_meric(p, r, s, meric, moderni=False):
+    """Pixelová baterka: čepička, obrys a náplň zdola podle procent (barva podle úrovně);
+    moderni = vyhlazená kapsle ve stejném obdélníku (vzhled.kresli_baterku)."""
     pct, uroven = meric
+    if moderni:
+        return vzhled.kresli_baterku(p, r, pct, METER_BARVY[uroven])
     s = jednotka(s)
     obrys = QColor(METER_BARVY["obrys"])
     p.fillRect(r.x() + s, r.y(), r.width() - 2 * s, s, obrys)
@@ -206,9 +251,28 @@ def kresli_meric(p, r, s, meric):
                    QColor(METER_BARVY[uroven]))
 
 
-def kresli_pomocniky(p, hub_, sloty, pomocnici, dalsi, scale):
+def obraz_pomocnika(hub_, anim, i, ms, dpr, vz=None):
+    """(obraz, zdrojový obdélník) zmenšeného pomocníka pro drawImage do slotu (mini_ramec × ms).
+    Jako hlavní postavička (obraz_snimku): se skalovani „ostre“ a necelým poměrem ms × dpr výřez
+    v cílové velikosti v pixelech zařízení (vzhled.ostre_obraz, stejně velké pixely, cache
+    vzhled.SPRITY) a zdroj None (kreslí se 1:1); jinak celý snímek a výřez, který painter
+    roztáhne nejbližším sousedem (jako dřív)."""
+    skin = hub_.skin
+    ramec = QRect(*mini_ramec(skin))
+    frame = (skin, anim, i, None, None)
+    if vz is None or vz["skalovani"] != "ostre" or vzhled.celociselne(ms * dpr):
+        return picture(hub_, frame), ramec
+    def make():
+        img = vzhled.ostre_obraz(picture(hub_, frame).copy(ramec), ms, dpr, True)
+        img.setDevicePixelRatio(dpr)        # drawImage(bod) ho položí 1:1, bez dalšího škálování
+        return img
+    return vzhled.SPRITY.get(skin, ("mini", anim, i, ms, dpr), make), None
+
+
+def kresli_pomocniky(p, hub_, sloty, pomocnici, dalsi, scale, moderni=False, vz=None, dpr=1.0):
     """Zmenšené postavičky ve slotech; příchod = vynoří se zdola, odchod = stoupá a bliká.
-    Poslední slot navíc s „+N“, když se další nevešli."""
+    Poslední slot navíc s „+N“, když se další nevešli (moderni = pilulka). vz = volby [vzhled]
+    (ostré škálování jako u hlavní postavičky, obraz_pomocnika), dpr = poměr pixelů zařízení."""
     skin, ms = hub_.skin, mini_meritko(scale)
     bx, by, bw, bh = mini_ramec(skin)
     for slot, (_, anim, i, faze, k) in zip(sloty, pomocnici):
@@ -219,10 +283,15 @@ def kresli_pomocniky(p, hub_, sloty, pomocnici, dalsi, scale):
         p.save()
         if faze == "prichod":
             p.setClipRect(slot)
-        p.drawImage(QRect(slot.x(), slot.y() + dy, bw * ms, bh * ms),
-                    picture(hub_, (skin, anim, i, None, None)), QRect(bx, by, bw, bh))
+        img, zdroj = obraz_pomocnika(hub_, anim, i, ms, dpr, vz)
+        if zdroj is None:       # už v pixelech zařízení: 1:1 (nic se nepřeškáluje), nohama na spodku slotu
+            p.drawImage(QPointF(slot.x(), slot.y() + dy + bh * ms - img.height() / dpr), img)
+        else:
+            p.drawImage(QRect(slot.x(), slot.y() + dy, bw * ms, bh * ms), img, zdroj)
         p.restore()
-    if dalsi and len(sloty) > len(pomocnici):
+    if dalsi and len(sloty) > len(pomocnici) and moderni:
+        vzhled.kresli_stitek(p, sloty[len(pomocnici)], f"+{dalsi}", jednotka(scale), METER_BARVY["obrys"])
+    elif dalsi and len(sloty) > len(pomocnici):
         r = sloty[len(pomocnici)]
         s = jednotka(scale)
         f = QFont()
@@ -313,6 +382,8 @@ class Dock(QWidget):
         self.cells = []        # [(klíč, jméno, (skin, animace, snímek, vzhled, přechod), stav, vrstvy, poza)]
         self.bunky = []        # [(x, šířka, rozvrh)] k self.cells
         self.bubliny = {}      # klíč → [Bublina, obsah]
+        self.vz, self.odchod_s = dict(vzhled.PIXEL), 3.0     # [vzhled]; odchod_s z [postavicka]
+        self.prisel = {}       # klíč → čas příchodu buňky (přechod); odešlé klíče se zapomenou
         self.dy = 0            # buňky posunuté dolů o bubliny nad nimi (u spodního kraje obrazovky)
         self.gesta = {}        # klíč → pohyb.Gesta
         self.stisk, self.dvojklik, self.pod_mysi = None, False, None
@@ -330,8 +401,10 @@ class Dock(QWidget):
         self.dosah = p["dosah"] if p["zapnuto"] and not self.still else 0
         self._cell_size()
         self.mys = cfg["mys"]
+        self.vz, self.odchod_s = _vzhled(cfg), cfg["postavicka"]["odchod_s"]
         for b, _ in self.bubliny.values():
             b.set_scale(self._bublina_scale())
+            _nastyl_bubliny(b, self.vz)
         self.timer.start(cfg["okno"]["snimek_ms"])
         self._fit()
         self.update()
@@ -407,16 +480,20 @@ class Dock(QWidget):
         now = time.time()
         if self.feed:
             self.feed(now)
-        cells, skin, obsahy = [], self.hub.skin, {}
+        cells, skin, obsahy, live = [], self.hub.skin, {}, {}
         if skin.size != self.size:      # skin přenačtený nebo vyměněný za jiný s jiným plátnem
             self._cell_size()
             self._fit(len(self.cells))
         for fam in self.hub.tick(now):
             fam.meze = self.misto
             anim, i, look = fam.update(now)
+            live[fam.key] = self.prisel.get(fam.key, now)
+            pr = (vzhled.prechod(now, live[fam.key], vzhled.odchod_od(fam, self.odchod_s), jednotka(self.scale))
+                  if self.vz["prechody"] else (1.0, 0))
             cells.append((fam.key, fam.name, (skin, anim, i, look, fam.fade), fam.fsm.state,
-                          vrstvy_familiara(fam, now), poza(fam, skin, self.scale, False)))
+                          vrstvy_familiara(fam, now), poza(fam, skin, self.scale, False), pr))
             obsahy[fam.key] = fam.bublina(now)
+        self.prisel = live
         if not cells:   # nikdo neběží: podřimující postavička
             anim = skin.anim_for("sleeping")
             i = 0 if self.still else skin.frame_at(anim, now)
@@ -440,6 +517,7 @@ class Dock(QWidget):
                 if obsah is None:
                     continue
                 b = bubliny.Bublina(self._bublina_scale(), parent=self)
+                _nastyl_bubliny(b, self.vz)
                 b.rozhodnuti.connect(self._rozhodnuti)
                 item = self.bubliny[key] = [b, None]
             if obsah != item[1]:
@@ -459,17 +537,26 @@ class Dock(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)     # přechod je poloprůhledný: předchozí snímek nesmí prosvítat
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setFont(self.font)
+        dpr, moderni = self.devicePixelRatioF(), self.vz["styl"] == "moderni"
         for (key, name, frame, state, *rest), (x, cw, rv) in zip(self.cells, self.bunky):
             extra = rest[0] if rest else BEZ_VRSTEV
             posun, poskok, zrcadlit = rest[1] if len(rest) > 1 else BEZ_POZY
+            k, dy = rest[2] if len(rest) > 2 else (1.0, 0)
             _, _, char, mr, sloty = rv
-            p.drawImage(char.translated(x + 6 + posun, self.dy - poskok), picture(self.hub, frame, zrcadlit))
+            p.save()
+            p.setOpacity(k)
+            p.translate(0, dy)
+            kresli_snimek(p, self.hub, frame, zrcadlit, char.translated(x + 6 + posun, self.dy - poskok),
+                          self.scale, self.vz, dpr)
             p.save()
             p.translate(x + 6 + posun, self.dy)
             if mr is not None:
-                kresli_meric(p, mr, self.scale, extra[0])
-            kresli_pomocniky(p, self.hub, sloty, extra[1], extra[2], self.scale)
+                kresli_meric(p, mr, self.scale, extra[0], moderni)
+            kresli_pomocniky(p, self.hub, sloty, extra[1], extra[2], self.scale, moderni, self.vz, dpr)
             p.restore()
             p.setFont(self.font)
             label = QRect(x + 2, self.dy + char.height() + 1, cw - 4, 15)
@@ -479,6 +566,7 @@ class Dock(QWidget):
             p.setPen(QColor("#ffd166") if state == "waiting" else QColor("#e0e0e0"))
             text = p.fontMetrics().elidedText(name, Qt.ElideMiddle, label.width() - 6)
             p.drawText(label, Qt.AlignCenter, text)
+            p.restore()
 
     def _cell_at(self, x):
         for n, (bx, w, _) in enumerate(self.bunky):
@@ -585,8 +673,10 @@ class Perch(QWidget):
     regions, regions_skin = {}, None    # masky pro jednu instanci skinu (jako Images)
     pocet = 0                           # pořadová čísla oken (párování s bublinou v perch.js)
 
-    def __init__(self, hub_, fam, scale, place, menu=None, strana="vpravo", odpoved=None):
+    def __init__(self, hub_, fam, scale, place, menu=None, strana="vpravo", odpoved=None, vz=None):
         super().__init__(None, FLAGS | Qt.WindowDoesNotAcceptFocus)
+        self.vz = dict(vzhled.PIXEL if vz is None else vz)      # volby [vzhled] (bez nich dnešní kreslení)
+        self.prisel, self.prechod = None, (1.0, 0)      # čas příchodu (showEvent); (krytí, posun px) z prechod()
         self.hub, self.key, self.menu = hub_, fam.key, menu or _quit_menu
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)    # X11; na Waylandu fokus vrací perch.js
@@ -603,6 +693,7 @@ class Perch(QWidget):
         self.name = fam.name
         self.posun, self.poza = 0, BEZ_POZY[1:]     # posun procházky; (poskok, zrcadlit)
         self.orez = QRegion()       # části okna zakryté okny nad terminálem (perch.js "orez")
+        self._maska = None          # (QWindow, oblast) naposledy nastavené vstupní oblasti (_input)
         self.mys, self.gesta = dict(pohyb.MYS), pohyb.Gesta()
         self.setMouseTracking(True)
         self.configure(scale, place, strana)
@@ -611,6 +702,17 @@ class Perch(QWidget):
     def vnitrni(self):
         """Strana, na kterou se přidávají vrstvy a bublina (od kraje titulku dovnitř)."""
         return "vlevo" if self.strana == "vpravo" else "vpravo"
+
+    def nastav_vzhled(self, vz):
+        self.vz = dict(vz)
+        if self.bublina is not None:
+            _nastyl_bubliny(self.bublina, self.vz)
+        self.update()
+
+    def showEvent(self, e):
+        if self.vz["prechody"]:     # příchod začíná, až když se okno skutečně ukáže (umísťovač ho ukáže později)
+            self.prisel = time.time()
+        super().showEvent(e)
 
     def configure(self, scale, place, strana=None):
         strana = strana or self.strana
@@ -653,8 +755,9 @@ class Perch(QWidget):
                 self._input(self._oblast())
             self.update()
 
-    def set(self, frame, state, extra=None, poza_=None):
-        """Snímek, stav pro titulek, vrstvy a poza() procházky (posun jde do titulku)."""
+    def set(self, frame, state, extra=None, poza_=None, prechod=(1.0, 0)):
+        """Snímek, stav pro titulek, vrstvy a poza() procházky (posun jde do titulku); prechod =
+        (krytí, posun px) z vzhled.prechod()."""
         extra = extra or BEZ_VRSTEV
         posun, *rest = poza_ or BEZ_POZY
         if state != self.state or posun != self.posun:
@@ -663,6 +766,9 @@ class Perch(QWidget):
         if frame != self.frame or extra != self.extra or tuple(rest) != self.poza:
             self.frame, self.extra, self.poza = frame, extra, tuple(rest)
             self._layout()      # kliky mimo postavičku a vrstvy projdou do terminálu
+            self.update()
+        if prechod != self.prechod:
+            self.prechod = prechod
             self.update()
 
     def _oblast(self):
@@ -683,6 +789,7 @@ class Perch(QWidget):
             if obsah is None:
                 return
             self.bublina = bubliny.Bublina(self.scale)
+            _nastyl_bubliny(self.bublina, self.vz)
             self.bublina.rozhodnuti.connect(self._rozhodnuti)
         b = self.bublina
         if obsah is None:
@@ -739,7 +846,11 @@ class Perch(QWidget):
             self.create()
         if region.isEmpty():        # prázdná maska = celé okno; vstup jen do pixelu mimo okno
             region = QRegion(-1, -1, 1, 1)
-        self.windowHandle().setMask(region)
+        okno = self.windowHandle()
+        if self._maska == (okno, region):
+            return                  # beze změny: na Waylandu by šla zbytečně nová vstupní oblast do KWinu
+        self._maska = (okno, region)
+        okno.setMask(region)
 
     def _region(self, frame, mirror=False):
         skin, anim, i, look, _ = frame
@@ -774,15 +885,22 @@ class Perch(QWidget):
             p = QPainter(self)
             p.setRenderHint(QPainter.SmoothPixmapTransform, False)
             p.setCompositionMode(QPainter.CompositionMode_Source)    # snímek přepíše celé okno i s průhledností
+            p.fillRect(self.rect(), Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             _, _, char, mr, sloty = self.rv
             poskok, zrcadlit = self.poza
-            if char != self.rect() or poskok:
-                p.fillRect(self.rect(), Qt.transparent)
-            p.drawImage(char.translated(0, -poskok), picture(self.hub, self.frame, zrcadlit))
-            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            k, dy = self.prechod
+            p.setOpacity(k)     # přechod příchodu/odchodu: celá postavička i s vrstvami, jinak 1
+            p.translate(0, dy)
+            kresli_snimek(p, self.hub, self.frame, zrcadlit, char.translated(0, -poskok), self.scale, self.vz,
+                          self.devicePixelRatioF())
+            moderni = self.vz["styl"] == "moderni"
             if mr is not None:
-                kresli_meric(p, mr, self.scale, self.extra[0])
-            kresli_pomocniky(p, self.hub, sloty, self.extra[1], self.extra[2], self.scale)
+                kresli_meric(p, mr, self.scale, self.extra[0], moderni)
+            kresli_pomocniky(p, self.hub, sloty, self.extra[1], self.extra[2], self.scale, moderni, self.vz,
+                             self.devicePixelRatioF())
+            p.resetTransform()
+            p.setOpacity(1.0)
             if not self.orez.isEmpty():
                 p.setCompositionMode(QPainter.CompositionMode_Source)
                 p.setClipRegion(self.orez)
@@ -838,9 +956,13 @@ class Perches:
         self.zpravy = zpravy        # PerchZpravy (meze procházek, strany bublin), nebo None
         self.umistovac = umistovac  # X11: okna posouvá daemon sám (okna.X11Umistovac), jinak None
         self.windows = {}
+        self.vz, self.odchod_s = dict(vzhled.PIXEL), 3.0
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
-        self.configure(cfg or config.defaults())
+        from familiar import titulek_okno
+        cfg = cfg or config.defaults()
+        self.titulky = titulek_okno.Titulky(hub, zpravy, cfg, umistovac)    # okna titulku na lištách terminálů
+        self.configure(cfg)
 
     def configure(self, cfg):
         self.scale, self.place = cfg["okno"]["meritko_perch"], placement(cfg)
@@ -848,13 +970,17 @@ class Perches:
         p = cfg["prochazky"]
         self.dosah = p["dosah"] if p["zapnuto"] and not cfg["soustredeni"] else 0
         self.mys = cfg["mys"]
+        self.vz, self.odchod_s = _vzhled(cfg), cfg["postavicka"]["odchod_s"]
         for w in self.windows.values():
             w.configure(self.scale, self.place, self.strana)
             w.mys = self.mys
+            w.nastav_vzhled(self.vz)
+        self.titulky.configure(cfg)
         self.timer.start(cfg["okno"]["snimek_ms"])
 
     def close(self):
         self.timer.stop()
+        self.titulky.close()
         for w in self.windows.values():
             w.close()
         self.windows.clear()
@@ -863,19 +989,21 @@ class Perches:
         now = time.time()
         if self.feed:
             self.feed(now)
-        alive = set()
+        alive, fams = set(), []
         for fam in self.hub.tick(now):
+            fams.append(fam)
             w = self.windows.get(fam.key)
             new = w is None
             if new:
                 w = self.windows[fam.key] = Perch(self.hub, fam, self.scale, self.place, self.menu,
-                                                  self.strana, self.odpoved)
+                                                  self.strana, self.odpoved, self.vz)
                 w.mys = self.mys
             fam.meze = self._meze(w)
             anim, i, look = fam.update(now)
             w.set((self.hub.skin, anim, i, look, fam.fade), fam.title_state,     # titulek musí být hotový dřív,
                   vrstvy_familiara(fam, now),                                    # než ho uvidí KWin
-                  poza(fam, self.hub.skin, self.scale, w.vnitrni == "vlevo"))
+                  poza(fam, self.hub.skin, self.scale, w.vnitrni == "vlevo"),
+                  prechod=self._prechod(fam, w, now))
             if new and self.umistovac is None:     # umísťovač okno ukáže až na jeho místě
                 w.show()
             if self.zpravy is not None:
@@ -885,11 +1013,21 @@ class Perches:
             alive.add(fam.key)
         for key in set(self.windows) - alive:
             self.windows.pop(key).close()
+        try:
+            self.titulky.sync(fams, now)
+            self.titulky.orezy()        # ořez oken titulku hned jako u postaviček, ne až ve snímku
+        except Exception:
+            lg.exception("okna titulku selhala")
         if self.umistovac is not None:
             try:
-                self.umistovac.umisti(list(self.windows.values()))
+                self.umistovac.umisti(list(self.windows.values()), titulky=self.titulky.okna_list())
             except Exception:
                 lg.exception("rozmístění oken postaviček selhalo")
+
+    def _prechod(self, fam, w, now):
+        """Krytí a posun postavičky (příchod při showEvent, odchod v závěru odchod_s)."""
+        odchod = vzhled.odchod_od(fam, self.odchod_s) if self.vz["prechody"] else None
+        return vzhled.prechod(now, w.prisel, odchod, jednotka(self.scale))
 
     def _meze(self, w):
         """Kam nejdál smí postavička na procházce: mez od perch.js (titulek, odhad textu); bez
@@ -904,13 +1042,15 @@ class Perches:
 @ClassInfo({"D-Bus Interface": "cz.familiar.Perch"})
 class PerchZpravy(QObject):
     """Zprávy od perch.js (callDBus, viz kwin.perch_dbus): jak daleko smí postavička na
-    procházce (meze), na které straně opravdu sedí bublina (strana) a které části okna
-    postavičky zakrývají okna nad terminálem (orez)."""
+    procházce (meze), na které straně opravdu sedí bublina (strana), které části okna
+    postavičky (i okna titulku) zakrývají okna nad terminálem (orez) a titulková lišta terminálu
+    pro okno titulku (lista, familiar/titulek_okno.py)."""
     CESTA, ROZHRANI = "/familiar/perch", "cz.familiar.Perch"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.meze_px, self.strany, self.orezy, self.bus = {}, {}, {}, None
+        self.listy = {}         # číslo okna titulku → lišta terminálu (lista)
         self.mistni = False     # zprávy volá přímo umísťovač v daemonu (X11), bez D-Bus
 
     @property
@@ -945,6 +1085,28 @@ class PerchZpravy(QObject):
         except ValueError:
             rects = ()
         self.orezy[cislo] = tuple(r for r in rects if len(r) == 4)
+
+    @Slot(str, str)
+    def lista(self, cislo, hodnota):
+        """Titulková lišta terminálu okna titulku: "x,y,š,v,volno,aktivní[,od,k1,k2]|<titulek terminálu>"
+        (geometrie lišty, volná šířka pro text titulku, 1 = terminál je aktivní, od = začátek volného
+        místa, k1–k2 = kde může být text lišty mezi ikonou a tlačítky, vše od levého kraje lišty;
+        chybí = None: okno vycentruje perch.js); šířka 0 = schovaná."""
+        geo, _, caption = hodnota.partition("|")
+        try:
+            cisla = [float(v) for v in geo.split(",")]
+            if len(cisla) not in (6, 9):
+                raise ValueError(geo)
+        except ValueError:
+            self.listy.pop(cislo, None)
+            return
+        x, y, w, h, volno, aktivni = cisla[:6]
+        od, kryt = None, None
+        if len(cisla) == 9:
+            od, kryt = max(0, int(cisla[6])), (max(0, int(cisla[7])), max(0, int(cisla[8])))
+        self.listy[cislo] = {"x": x, "y": y, "sirka": max(0, int(w)), "vyska": max(1, int(round(h))),
+                             "volno": max(0, int(volno)), "aktivni": aktivni != 0, "skryto": w <= 0,
+                             "od": od, "kryt": kryt, "titulek": caption}
 
     def zastav(self):
         if self.bus is not None:
@@ -1180,7 +1342,13 @@ class Views:
 
     def quit(self):
         """Zastaví perch backendu, u KDE odebere KWin skript (smí se volat opakovaně:
-        aboutToQuit i finally v run)."""
+        aboutToQuit i finally v run). Titulkům terminálů vrátí jejich text (prepsat)."""
+        titulky = getattr(self.view, "titulky", None)
+        if titulky is not None:
+            try:
+                titulky.vrat_titulky()
+            except Exception:
+                lg.exception("titulky terminálů se nepodařilo vrátit")
         if self.mode == "perch":
             try:
                 self.okna.perch_stop()

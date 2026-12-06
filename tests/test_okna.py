@@ -231,7 +231,8 @@ export function scenar(text) {
             get_compositor_private: function () { return mw.aktor; },
             minimize: function () { mw.minimized = true; },
             unminimize: function () { mw.minimized = false; volani.push(["odminimalizuj", i]); },
-            get_work_area_current_monitor: function () { return S.area; }};
+            get_work_area_current_monitor: function () { return S.area; },
+            raise: function () { volani.push(["zvedni", i]); }};
         signaly(mw);
         return mw;
     });
@@ -305,6 +306,8 @@ def harness(app, tmp_path_factory):
 
 SCENARE = [     # (okna postaviček a bublin, změny terminálu, zakrývající okno)
     ([tp.fam()], None, None),
+    ([tp.fam("idle", "vpravo|120|4|8|navrchu|vpravo-dole|7"), tp.bar()], None, {"minimized": True}),   # okno titulku
+    ([tp.bar(), tp.fam()], {"minimized": True}, None),
     ([tp.fam()], None, {"frameGeometry": tp.FULL}),
     ([tp.fam("waiting")], None, {"frameGeometry": tp.FULL}),
     ([tp.fam(place="vpravo|120|4|8|schovat|vlevo-nahore")], None, None),
@@ -323,6 +326,17 @@ def test_rozsireni_perch_jako_kwin(harness, n):
     windows, term, cover = SCENARE[n]
     tp.STROJ[0] = "perch.js"
     assert harness(windows, term, cover)["polohy"] == tp.perch(*windows, term=term, cover=cover)
+
+
+def test_rozsireni_okno_titulku(harness):
+    """Okno titulku na GNOME: lišta z clientGeometry, titulek terminálu, hlášení lista a zvednutí
+    postaviček nad nové okno titulku (Meta.Window.raise)."""
+    dbus = {"sluzba": ":1.5", "cesta": "/familiar/perch", "rozhrani": "cz.familiar.Perch"}
+    r = harness([tp.fam("idle", "vpravo|120|4|8|navrchu|vpravo-dole|7"), tp.bar()], cover={"minimized": True},
+                dbus=dbus)
+    assert r["polohy"] == [tp.ON_TITLE, [350, 170]]
+    assert ["lista", "9", "100,170,800,30,568,0,40,40,680|kitty"] in r["volani"]
+    assert ["zvedni", 2] in r["volani"]         # postavička (okno 2) pod oknem titulku (3) → navrch
 
 
 def test_rozsireni_zpravy_klik_a_uklid(harness):
@@ -399,6 +413,13 @@ def test_x11_perch_v_xvfb():
     assert v["bublina"] and v["strana"] == "vlevo" and v["bublina_pryc"]
     assert v["ramecek"] == [98, 170, 805, 634]          # klient 100,200 800×600 + okraje 2,3,30,4
     assert v["csd"] == [110, 210, 780, 580]             # bez neviditelných okrajů GTK
+    # okno titulku: vycentrované na lištu (rámeček 98…903, střed 500,5), výška lišty, volno mezi
+    # ikonou (98 + 40) a postavičkou (712 − 4)
+    x, y, sirka, vyska = v["titulek"]
+    assert (y, vyska) == (170, 30) and x == int(500.5 - sirka / 2 + 0.5) and 0 < sirka <= 415
+    assert {k: v["lista"][k] for k in ("x", "y", "sirka", "vyska", "volno", "titulek", "skryto")} == \
+        {"x": 98, "y": 170, "sirka": 805, "vyska": 30, "volno": 570, "titulek": "kitty", "skryto": False}
+    assert v["titulek_nad"]
     assert v["zakryty"] is False                          # úplně zakrytý terminál (navrchu) ji schová
     assert v["klik"] == [v["terminal"], 1]               # klik → _NET_CURRENT_DESKTOP 1 + _NET_ACTIVE_WINDOW
     assert v["aktivni_pid"] == 4242 and v["prepnuti"] is True

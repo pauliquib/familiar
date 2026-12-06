@@ -240,9 +240,10 @@ class X11Plocha(rozmisteni.Plocha):
     """Plocha pro rozmisteni.py: cizí okna z X11, okna postaviček z Qt. Přesun posune okno Qt,
     schování (HIDDEN) ho skryje: správce oken by okno mimo obrazovku vrátil zpátky."""
 
-    def __init__(self, okna, plocha, spojeni, vsude):
-        super().__init__(okna, plocha=plocha, aktivita=None)
+    def __init__(self, okna, plocha, spojeni, vsude, aktivni=None):
+        super().__init__(okna, plocha=plocha, aktivita=None, aktivni=aktivni)
         self.spojeni, self._vsude = spojeni, vsude
+        self.ukazana = []       # okna Qt, která tento průchod ukázal (zase vidět)
 
     def oblast(self, w):
         """Pracovní plocha obrazovky okna (Qt ji na xcb bere z _NET_WORKAREA), None = s myší."""
@@ -269,6 +270,7 @@ class X11Plocha(rozmisteni.Plocha):
             okno.move(round(x), round(y))
         if not okno.isVisible():
             okno.show()
+            self.ukazana.append(okno)
 
     def vsude(self, w):
         okno = w.get("_qt")
@@ -278,10 +280,19 @@ class X11Plocha(rozmisteni.Plocha):
     def aktivuj(self, term):
         self.spojeni.aktivuj(int(term["internalId"]), term["desktops"][0] if term.get("desktops") else None)
 
+    def zvedni(self, w):
+        okno = w.get("_qt")
+        if okno is not None:
+            okno.raise_()
+
 
 class X11Umistovac:
     """Volá ho Perches.tick: stav cizích oken obnoví nejvýš po X11_OBNOVA_S, rozmístění spočítá
-    každý snímek (je levné) a hlášení mezí a stran bublin předá PerchZpravy přímo, bez D-Bus."""
+    každý snímek (je levné) a hlášení mezí, stran bublin a lišt pro okna titulku předá PerchZpravy
+    přímo, bez D-Bus. Titulek terminálu (caption) čte x11 Spojeni.text, lištu dává model()
+    z _NET_FRAME_EXTENTS (frameGeometry nad clientGeometry). Vlastní okna v pořadí vrstvení
+    X serveru nejsou (bez_pid): okna titulku jdou v modelu pod postavičky a když se okno titulku
+    znovu ukáže (je pak navrchu), postavičky a bubliny se zvednou nad něj."""
 
     def __init__(self, spojeni, zpravy=None):
         self.spojeni, self.zpravy = spojeni, zpravy
@@ -289,6 +300,7 @@ class X11Umistovac:
             zpravy.mistni = True
         self.roz = rozmisteni.Rozmisteni(hlas=self._hlas)
         self.cizi, self.plocha, self.cas = [], 0, float("-inf")
+        self.aktivni = None     # id aktivního okna X
         self.vsude_ids = set()
 
     def _hlas(self, co, cislo, hodnota):
@@ -306,7 +318,7 @@ class X11Umistovac:
         return {"_qt": okno, "internalId": f"qt{id(okno)}", "resourceClass": "familiar", "caption": titulek,
                 "frameGeometry": {"x": okno.x(), "y": okno.y(), "width": okno.width(), "height": okno.height()}}
 
-    def umisti(self, perches, now=None):
+    def umisti(self, perches, now=None, titulky=()):
         if not perches:
             return
         now = time.monotonic() if now is None else now
@@ -314,13 +326,23 @@ class X11Umistovac:
         if now - self.cas >= X11_OBNOVA_S:
             self.cas = now
             self.cizi, self.plocha = self.spojeni.okna(bez_pid=os.getpid(), titulky_pro=terminaly)
-        nase = []
+            self.aktivni = self.spojeni.aktivni()
+        nase = [self._qt_model(t, t.windowTitle()) for t in titulky]    # pod postavičkami
+        postavicky = []
         for p in perches:
+            postavicky.append(p)
             nase.append(self._qt_model(p, p.windowTitle()))
             if p.bublina is not None and p.obsah is not None:     # bublinu chce mít Perch vidět
+                postavicky.append(p.bublina)
                 nase.append(self._qt_model(p.bublina, p.bublina.windowTitle()))
         okna = self.cizi + nase
-        self.roz.layout(X11Plocha(okna, self.plocha, self.spojeni, self._vsude))
+        aktivni = next((w for w in self.cizi if self.aktivni and w["internalId"] == str(self.aktivni)), None)
+        plocha = X11Plocha(okna, self.plocha, self.spojeni, self._vsude, aktivni)
+        self.roz.layout(plocha)
+        if any(o in plocha.ukazana for o in titulky):      # znovu ukázané okno titulku je navrchu
+            for o in postavicky:
+                if o.isVisible():
+                    o.raise_()
 
 
 # --- doctor ---

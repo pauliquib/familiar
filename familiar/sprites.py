@@ -331,12 +331,63 @@ def _pop(g, name, phase):
     g.blit(rows, 1, 2 - phase, colors)
 
 
+DRONE_SLOTS = [(1, 0), (1, 1), (1, 2), (26, 0), (26, 1), (26, 2)]  # (x, řádek): vlevo dole, pak zrcadlově vpravo
+DRONE_BOX = (5, 5)          # dron i s pohupováním (š, v) od (x, 17 + 5·řádek)
+
+# pixelové číslice 3×5 pro „+N“ za drony, které se nevešly
+GLYPHS = {"0": ["xxx", "x x", "x x", "x x", "xxx"], "1": [" x ", "xx ", " x ", " x ", "xxx"],
+          "2": ["xxx", "  x", "xxx", "x  ", "xxx"], "3": ["xxx", "  x", " xx", "  x", "xxx"],
+          "4": ["x x", "x x", "xxx", "  x", "  x"], "5": ["xxx", "x  ", "xxx", "  x", "xxx"],
+          "6": ["xxx", "x  ", "xxx", "x x", "xxx"], "7": ["xxx", "  x", "  x", " x ", " x "],
+          "8": ["xxx", "x x", "xxx", "x x", "xxx"], "9": ["xxx", "x x", "xxx", "  x", "xxx"],
+          "+": ["   ", " x ", "xxx", " x ", "   "]}
+
+
+def drone_counts(drones, capacity):
+    """(kolik dronů nakreslit, kolik subagentů ukázat jako „+N“) při `capacity` místech pro drony.
+    drones = počet subagentů, nebo (nejvýš dronů, počet subagentů) z hubu, když je jich víc než
+    zobrazit.drony_max. Když se všichni nevejdou, poslední místo zabere „+N“ (při jednom místě
+    zůstane jen dron)."""
+    limit, n = drones if isinstance(drones, tuple) else (drones, drones)
+    slots = max(0, min(limit, capacity))
+    if n <= slots or slots < 2:
+        return min(n, slots), 0
+    return slots - 1, n - slots + 1
+
+
+def plus_n(n, box, size):
+    """„+N“ z pixelových číslic: (číslice, obrys) jako seznamy (x, y). Číslice jsou vystředěné
+    na obdélník box = (x0, y0, x1, y1) místa dronu a celé uvnitř plátna size = (š, v); obrys
+    (1 px kolem) i příliš dlouhé číslo se ořízne okrajem plátna. Kreslí se obrys, pak drony, pak číslice: obrys tak
+    nepřekryje sousední dron."""
+    text = f"+{n}"
+    gw = 4 * len(text) - 1
+    x0 = min(max((box[0] + box[2] + 1 - gw) // 2, 0), size[0] - gw)
+    y0 = min(max((box[1] + box[3] + 1 - 5) // 2, 0), size[1] - 5)
+    glyph = {(x0 + 4 * k + x, y0 + y) for k, ch in enumerate(text)
+             for y, row in enumerate(GLYPHS[ch]) for x, c in enumerate(row) if c == "x"}
+    edge = {(x + a, y + b) for x, y in glyph for a in (-1, 0, 1) for b in (-1, 0, 1)} - glyph
+    inside = lambda p: 0 <= p[0] < size[0] and 0 <= p[1] < size[1]
+    return sorted(filter(inside, glyph)), sorted(filter(inside, edge))
+
+
 def _drones(g, n, phase):
-    """Subagenti: malí drony vlevo dole."""
-    for k in range(min(n, 3)):
-        y = 17 + k * 5 + (phase + k) % 2
-        prop = " ppp " if (phase + k) % 2 else "p   p"
-        g.blit([prop, "ooooo", "oeoeo", " ooo "], 1, y, {"p": 13, "o": 3, "e": 6})
+    """Subagenti: malí drony vlevo dole, další zrcadlově vpravo (s opačnou fází pohupování),
+    a když se nevejdou, „+N“ na posledním místě. n = počet, nebo (nejvýš, počet), viz drone_counts."""
+    shown, extra = drone_counts(n, len(DRONE_SLOTS))
+    glyph = ()
+    if extra:
+        x, k = DRONE_SLOTS[shown]
+        glyph, edge = plus_n(extra, (x, 17 + k * 5, x + DRONE_BOX[0] - 1, 17 + k * 5 + DRONE_BOX[1] - 1), (W, H))
+        for px, py in edge:
+            g.put(px, py, 1)
+    for j, (x, k) in enumerate(DRONE_SLOTS[:shown]):
+        ph = phase + (j >= 3)
+        y = 17 + k * 5 + (ph + k) % 2
+        prop = " ppp " if (ph + k) % 2 else "p   p"
+        g.blit([prop, "ooooo", "oeoeo", " ooo "], x, y, {"p": 13, "o": 3, "e": 6})
+    for px, py in glyph:
+        g.put(px, py, 6)
 
 
 # --- nálada: obličej, paleta, emote, tempo -----------------------------------

@@ -281,3 +281,27 @@ def test_vsechny_klice_maji_zaznam(home):
     assert "Ostatní" not in [d.tabs.tabText(i) for i in range(d.tabs.count())]
     for p in nastaveni.POLOZKY:
         assert p.rezim in (nastaveni.JEDNODUCHE, nastaveni.POKROCILE) and p.zalozka in nastaveni.ZALOZKY
+
+
+def test_tlacitko_editor_titulku_v_ramecku_titulek_okna(home, monkeypatch):
+    from familiar import titulek_editor
+    d = nastaveni.Nastaveni()
+    b = d.editor_titulku
+    assert b.text() == "Editor titulků…" and b.parent() is d.fields["titulek.zapnuto"].box and b.isEnabled()
+    otevreno = []
+    monkeypatch.setattr(titulek_editor, "otevri", lambda parent=None, styl=None: otevreno.append((parent, styl)))
+    d.otevri_editor_titulku()
+    assert otevreno == [(None, "nativni")]      # nemodální dialog: editor samostatně
+    d.close()
+
+
+def test_vzhled_polozky_v_zobrazit(home):
+    d = nastaveni.Nastaveni()
+    for path in ("vzhled.styl", "vzhled.skalovani"):
+        assert radek(d, path), path                     # i v jednoduchém režimu
+    for path in ("vzhled.stin", "vzhled.prechody"):
+        assert not radek(d, path), path
+    assert d.fields["vzhled.styl"].widget.count() == 2 and d.fields["vzhled.skalovani"].widget.count() == 2
+    d.prepnout(nastaveni.POKROCILE, zapsat=False)
+    assert all(radek(d, p) for p in ("vzhled.stin", "vzhled.prechody"))
+    assert "vzhled" in config.COMMENTS

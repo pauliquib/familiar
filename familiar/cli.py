@@ -1,7 +1,7 @@
-# familiar: příkazová řádka (run, demo, replay, doctor, install, uninstall, config, nastaveni, editor, skins,
-# skin-import, tune, statistiky, upgrade, stop).
+# familiar: příkazová řádka (run, demo, replay, doctor, install, uninstall, config, nastaveni, editor, titulky,
+# titulek, skins, skin-import, tune, statistiky, zvuky, upgrade, stop).
 # Qt se importuje až v podpříkazech, které ho potřebují.
-import argparse, os, signal, subprocess, sys, time
+import argparse, os, shutil, signal, subprocess, sys, time
 
 from familiar import __version__, paths
 
@@ -71,6 +71,110 @@ def cmd_editor(args):
     print("uloženo" if nastaveni.otevri(zalozka=nastaveni.EDITOR, skin_id=args.id) else "zavřeno")
 
 
+def cmd_titulky(args):
+    """Editor stylů titulků oken (samostatné okno; běžící daemon změny přenačte sám)."""
+    from familiar import titulek_editor
+    return titulek_editor.main(args)
+
+
+def najdi_claude():
+    """pid procesu claude, kterému patří titulek z `familiar titulek`: předek tohoto procesu
+    (comm == "claude", tak to funguje i z `! familiar titulek …` uvnitř Claude Code), jinak
+    nejnovější claude na stejném tty, jinak None."""
+    from familiar import hub
+    pid, hloubka = os.getpid(), 0
+    while pid and pid > 1 and hloubka < 40:
+        st = hub._stat(pid)
+        if st is None:
+            break
+        if st[0] == "claude":
+            return pid
+        pid, hloubka = st[1], hloubka + 1
+    tty = hub.tty_of(os.getpid())
+    if not tty:
+        return None
+    for n in sorted((int(n) for n in os.listdir("/proc") if n.isdigit()), reverse=True):
+        st = hub._stat(n)
+        if st is not None and st[0] == "claude" and hub.tty_of(n) == tty:
+            return n
+    return None
+
+
+def cmd_titulek(args):
+    """Titulek jednoho okna (přepis pro proces claude, titulek.Prepisy): pevný text, šablona nebo
+    styl; běžící daemon změnu převezme do půl sekundy."""
+    from familiar import config, titulek
+    if args.pid is not None:
+        if args.pid <= 0 or not os.path.isdir(f"/proc/{args.pid}"):
+            sys.exit(f"CHYBA: proces {args.pid} neběží")
+        pid = args.pid
+    else:
+        pid = najdi_claude()
+        if pid is None:
+            sys.exit("CHYBA: proces claude nenalezen (ani nad tímto procesem, ani na stejném terminálu).\n"
+                     "Spusť příkaz v terminálu s Claude Code (třeba `! familiar titulek \"Text\"` přímo v něm),\n"
+                     "nebo zadej --pid PID procesu claude.")
+    zmeny = {}
+    if args.text is not None:
+        zmeny["text"] = args.text.strip() or None
+    if args.sablona is not None:
+        zmeny["sablona"] = args.sablona.strip() or None
+        for pole in titulek.nezname_pole(args.sablona):
+            print(f"pozor: neznámé pole {{{pole}}} zůstane v titulku doslovně "
+                  f"(pole: {' '.join('{' + p + '}' for p in titulek.POLE)})")
+    if args.styl is not None and args.styl:
+        chyby = []
+        if not titulek.ID_RE.fullmatch(args.styl) or titulek.nacti_styl(args.styl, chyby) is None:
+            sys.exit(f"CHYBA: styl {args.styl!r} neexistuje, k dispozici: {', '.join(titulek.styly([]))}")
+    if args.styl is not None:
+        zmeny["styl"] = args.styl or None
+    if args.zpet and zmeny:
+        sys.exit("CHYBA: --zpet ruší celý přepis, nejde kombinovat s textem, --sablona ani --styl")
+    p = titulek.Prepisy()
+    p.nacti()
+    if args.zpet:
+        if not p.zrus(pid):
+            sys.exit(f"CHYBA: přepisy nejde zapsat do {p.cesta}")
+        print(f"titulek procesu claude {pid}: zpět na výchozí")
+    elif zmeny:
+        if not p.nastav(pid, **zmeny):
+            sys.exit(f"CHYBA: přepisy nejde zapsat do {p.cesta}")
+        print(f"titulek procesu claude {pid}: " + ", ".join(
+            f"{k} {'zrušen' if v is None else repr(v)}" for k, v in zmeny.items()))
+    if args.ukaz or not (zmeny or args.zpet):
+        _ukaz_titulek(pid, p.pro(pid), config.load())
+    return 0
+
+
+def _ukaz_titulek(pid, prepis, cfg):
+    """--ukaz: přepis okna a nastavení, které z něj a z configu platí."""
+    from familiar import titulek
+    t = cfg["titulek"]
+    print(f"proces claude {pid}")
+    if prepis:
+        for k in titulek.POLE_PREPISU:
+            if k in prepis:
+                print(f"  přepis {k}: {prepis[k]}")
+    else:
+        print("  přepis: žádný")
+    sid = prepis.get("styl") or t["styl"]
+    styl = titulek.nacti_styl(sid, []) if titulek.ID_RE.fullmatch(sid) else None
+    print(f"  platí styl: {sid}" + (f" ({styl['nazev']})" if styl else " – neexistuje, kreslí se nativni"))
+    if prepis.get("text"):
+        print(f"  platí text: {prepis['text']} (pevný, šablona se nepoužije)")
+    else:
+        print(f"  platí šablona: {prepis.get('sablona') or t['sablona']}")
+    print(f"  [titulek] zapnuto {'ano' if t['zapnuto'] else 'ne'}, prepsat {'ano' if t['prepsat'] else 'ne'}, "
+          f"animace {'ano' if t['animace'] else 'ne'} ({_cesta_configu()})")
+    if not t["zapnuto"]:
+        print("  pozor: překryv titulku je vypnutý ([titulek] zapnuto = false, nabídka postavičky → Titulek)")
+
+
+def _cesta_configu():
+    from familiar import config
+    return config._short(paths.config_file())
+
+
 def cmd_tune(args):
     from familiar import tune
     return tune.main(args.args)
@@ -138,6 +242,75 @@ def cmd_statistiky(args):
     print(f"\nÚroveň {p['uroven']} ({p['xp']} XP, do další {p['do_dalsi']}) · úspěchy {odem}/{len(p['uspechy'])} · "
           f"doplňky {sum(x['odemceno'] for x in p['doplnky'])}/{len(p['doplnky'])}")
     print(f"(z {config._short(stats.soubor())}; běžící daemon ukládá nejvýš jednou za minutu)")
+    return 0
+
+
+def _prehraj_cli(cesta, hlasitost):
+    """Přehraje WAV a počká na konec: pw-play/paplay, jinak QSoundEffect. False = nejde."""
+    from familiar import upozorneni
+    for prog in ("pw-play", "paplay"):
+        if shutil.which(prog):
+            return subprocess.call(upozorneni.prikaz_prehrani(prog, cesta, hlasitost)) == 0
+    if upozorneni._qt_zvuk() is None:
+        return False
+    from PySide6.QtCore import QCoreApplication, QUrl
+    app = QCoreApplication.instance() or QCoreApplication([])
+    eff = upozorneni._qt_zvuk()()
+    eff.setSource(QUrl.fromLocalFile(cesta))
+    eff.setVolume(max(0, min(100, hlasitost)) / 100)
+    eff.play()
+    konec = time.monotonic() + 3.0
+    while time.monotonic() < konec and (eff.isPlaying() or eff.status() == eff.Status.Loading):
+        app.processEvents()
+        time.sleep(0.01)
+    return True
+
+
+class _CliPrehravac:
+    def prehraj(self, cesta, hlasitost):
+        print(f"  ▶ {cesta} ({hlasitost} %)", flush=True)
+        return _prehraj_cli(cesta, hlasitost)
+
+
+def cmd_zvuky(args):
+    """Seznam zvuků (co znamenají, jak zní, zda je profil hraje) a jejich zkouška (docs/zvuky.md)."""
+    from familiar import config, zvuky_prehled as zp
+    cfg = config.load().data
+    n = zp.nastaveni(cfg)
+    sada = args.sada or n["sada"]
+    vsechny = list(config.DRUHY_UPOZORNENI) + list(config.DRUHY_ZVUKU)
+    if args.prehraj or args.vse:
+        druhy = vsechny if args.vse else args.prehraj
+        nezname = [d for d in druhy if d not in vsechny]
+        if nezname:
+            sys.exit(f"CHYBA: neznámý druh {', '.join(nezname)}; seznam: familiar zvuky --seznam")
+        prehled = zp.ZvukovyPrehled(cfg, _CliPrehravac())
+        if args.hlas is not None:     # vyzkoušet hlas okna: falešná session s daným hlasem
+            prehled.nast["hlas_okna"] = True
+            rel = prehled._rel("zkouska")
+            rel.hlas = args.hlas % len(zp.HLASY)
+            if args.pan is not None:
+                rel.pozice = (max(-1.0, min(1.0, args.pan)) + 1) / 2
+        for druh in druhy:
+            co, jak = zp.POPIS.get(druh, (druh, ""))
+            print(f"{druh}: {co} – {jak}")
+            if not prehled.zahraj(druh, "zkouska" if args.hlas is not None else None, uroven=args.uroven, sada=sada):
+                print("  (nepřehráno: chybí zvuk nebo přehrávač, viz familiar doctor)")
+            if args.vse:
+                time.sleep(0.6)
+        return 0
+    uroven = zp.UROVEN_PROFILU.get(n["profil"], 1)
+    print(f"Profil {n['profil']}, sada {sada}, hlasitost {n['hlasitost']} % (průběh {n['hlasitost_prubehu']} %)"
+          + ("" if n["zvuky"] else " – zvuky upozornění jsou vypnuté") + "\n")
+    nazvy = {zp.DULEZITE: "důležité", zp.PRUBEH: "průběh", zp.TEP: "tep"}
+    for druh in vsechny:
+        kat = zp.KATEGORIE[druh]
+        zapnuty = druh in (n["druhy_upozorneni"] if druh in config.DRUHY_UPOZORNENI else n["druhy"])
+        hraje = n["zvuky"] and zapnuty and zp.UROVEN_KATEGORIE[kat] <= uroven
+        co, jak = zp.POPIS.get(druh, (druh, ""))
+        print(f"{'♪' if hraje else ' '} {druh:15} {nazvy[kat]:9} {co} – {jak}")
+    print("\n♪ = v tomto profilu hraje. Přehrát: familiar zvuky --prehraj DRUH [--sada S] [--hlas N],"
+          " všechno: --vse. Význam zvuků: docs/zvuky.md")
     return 0
 
 
@@ -229,6 +402,19 @@ def parser():
     p.add_argument("id", nargs="?", help="skin, který se otevře (výchozí zvolený v configu)")
     p.set_defaults(func=cmd_editor)
 
+    p = sub.add_parser("titulky", help="editor stylů titulků oken (písmo, výplň, animace, šablona textu)")
+    p.add_argument("--styl", metavar="ID", help="styl, který se otevře (výchozí zvolený v configu)")
+    p.set_defaults(func=cmd_titulky)
+
+    p = sub.add_parser("titulek", help="titulek tohoto okna: vlastní text, šablona nebo styl (přepis pro proces claude)")
+    p.add_argument("text", nargs="?", help="pevný text titulku (\"\" = zpět na šablonu)")
+    p.add_argument("--sablona", metavar="S", help="šablona jen pro toto okno (\"\" = výchozí z configu)")
+    p.add_argument("--styl", metavar="ID", help="styl jen pro toto okno (\"\" = výchozí z configu)")
+    p.add_argument("--zpet", action="store_true", help="zrušit přepis okna (zpět na výchozí titulek)")
+    p.add_argument("--ukaz", action="store_true", help="vypsat přepis okna a nastavení, které platí")
+    p.add_argument("--pid", type=int, help="pid procesu claude (výchozí: claude nad tímto procesem nebo na stejném tty)")
+    p.set_defaults(func=cmd_titulek)
+
     p = sub.add_parser("tune", help="přesnost nálady podle oprav z panelu a návrh prahů", add_help=False)
     p.add_argument("args", nargs=argparse.REMAINDER, help="volby `familiar tune --help`")
     p.set_defaults(func=cmd_tune)
@@ -247,6 +433,16 @@ def parser():
     p = sub.add_parser("statistiky", help="dnešní a týdenní statistiky, úroveň a úspěchy (z uložených souborů)")
     p.add_argument("--json", action="store_true", help="vypsat jako JSON")
     p.set_defaults(func=cmd_statistiky)
+
+    p = sub.add_parser("zvuky", help="zvuky upozornění a zvukového přehledu: seznam a zkouška (docs/zvuky.md)")
+    p.add_argument("--seznam", action="store_true", help="vypsat druhy zvuků, co znamenají a zda hrají (výchozí)")
+    p.add_argument("--prehraj", metavar="DRUH", nargs="+", help="přehrát zvuk druhu (víc druhů po sobě)")
+    p.add_argument("--vse", action="store_true", help="přehrát všechny druhy po sobě")
+    p.add_argument("--sada", choices=("jemne", "pipani", "priroda"), help="sada zvuků (výchozí podle configu)")
+    p.add_argument("--hlas", type=int, metavar="N", help="hlas okna 0–4 (transpozice a stereo jako u N-tého okna)")
+    p.add_argument("--pan", type=float, metavar="X", help="s --hlas: stereo −1 (vlevo) … 1 (vpravo) místo polohy z hlasu")
+    p.add_argument("--uroven", type=int, default=1, choices=(1, 2, 3), help="naléhavost připomínky (1–3)")
+    p.set_defaults(func=cmd_zvuky)
 
     p = sub.add_parser("upgrade", help="přeinstalovat z repozitáře, odkud byl nainstalován")
     p.set_defaults(func=cmd_upgrade)

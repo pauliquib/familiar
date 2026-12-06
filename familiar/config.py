@@ -8,7 +8,7 @@
 #   familiar config --init [--force] | --path | --check | --show
 import copy, fnmatch, math, os, re, sys, tomllib
 
-from familiar import fsm, hub, mood, paths, pohyb, progress, skin, sprites, topic, vrstvy
+from familiar import fsm, hub, mood, paths, pohyb, progress, skin, sprites, titulek, topic, vrstvy
 
 VERSION = 1
 
@@ -17,15 +17,15 @@ OKNO = {"meritko_dock": 3.0, "meritko_perch": 2.0, "strana": "vpravo", "odsazeni
         "okraj": 8, "zakryti": "navrchu", "rada_roh": "vpravo-dole", "snimek_ms": 60}
 
 # upozornění (familiar/upozorneni.py ho bere odsud, config zůstává bez Qt)
-DRUHY_UPOZORNENI = ("dokonceno", "povoleni", "otazka", "chyba", "compact")
-SADY_ZVUKU = ("jemne", "pipani")
+DRUHY_UPOZORNENI = ("dokonceno", "konec", "povoleni", "otazka", "chyba", "compact")
+SADY_ZVUKU = ("jemne", "pipani", "priroda")
 V_TICHU = ("nic", "nalehave", "bez_zvuku")      # co v tichém režimu, soustředění a nočním klidu
 UPOZORNENI = {
     "notifikace": True,
     "zvuky": True,
     "sada": "jemne",
     "hlasitost": 60,
-    "druhy": ["dokonceno", "povoleni", "otazka", "chyba"],
+    "druhy": ["dokonceno", "konec", "povoleni", "otazka", "chyba"],
     "jen_neaktivni": True,
     "cekani_po_s": 10.0,
     "kolo_nad_s": 30.0,
@@ -36,9 +36,64 @@ UPOZORNENI = {
     "nalehave_kriticke": False,
     "vlastni": {d: "" for d in DRUHY_UPOZORNENI},
 }
+# zvukový přehled (familiar/zvuky_prehled.py): průběhové zvuky navíc k upozorněním, podle profilu
+DRUHY_ZVUKU = ("pripominka", "prijato", "cteni", "uprava", "shell", "web", "hledani", "testy_ok", "testy_chyba",
+               "commit", "push", "subagent", "subagent_konec", "preruseno", "kontext", "prichod", "odchod", "tep")
+PROFILY_ZVUKU = ("ticho", "dulezite", "prehled", "vse")
+ZVUKY = {
+    "profil": "dulezite",
+    "hlasitost_prubehu": 40,
+    "hlas_okna": True,
+    "i_aktivni": True,
+    "druhy": list(DRUHY_ZVUKU),
+    "hustota": 4,
+    "klid_nastroju_s": 8.0,
+    "pripominka_s": 120.0,
+    "pripominka_max": 3,
+    "tep_s": 60.0,
+    "vlastni": {d: "" for d in DRUHY_ZVUKU},
+}
 # odemčené doplňky (progress.DOPLNKY) na postavičce: oblíbený klobouk a emoty v klidu (M17)
 POSTUP_DOPLNKY = {"doplnek_klobouk": "", "klobouk_vzdy": False, "emoty_v_klidu": True, "klid_emote_s": 120.0}
 NOCNI_KLID_RE = re.compile(r"\s*([01]?\d|2[0-3]):[0-5]\d\s*-\s*([01]?\d|2[0-3]):[0-5]\d\s*")
+
+
+TLACITKO_PX = 24         # šířka tlačítka lišty Breeze (velikost „výchozí“), včetně mezery
+TLACITKA_OKRAJ_PX = 12   # odstup postavičky od tlačítek a od kraje rámečku
+VELIKOST_TLACITEK = {"ButtonTiny": 0.5, "ButtonSmall": 0.75, "ButtonDefault": 1.0,
+                     "ButtonLarge": 1.25, "ButtonVeryLarge": 1.75}
+
+
+def _kde_sekce(soubor, sekce):
+    """Klíče jedné sekce INI souboru KDE z XDG_CONFIG_HOME; None, když soubor chybí."""
+    cesta = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), soubor)
+    try:
+        with open(cesta, encoding="utf-8", errors="replace") as f:
+            radky = f.read().splitlines()
+    except OSError:
+        return None
+    out, uvnitr = {}, False
+    for r in radky:
+        r = r.strip()
+        if r.startswith("["):
+            uvnitr = r == f"[{sekce}]"
+        elif uvnitr and "=" in r:
+            k, v = r.split("=", 1)
+            out[k.split("[", 1)[0].strip()] = v.strip()
+    return out
+
+
+def odsazeni_tlacitek():
+    """Výchozí okno.odsazeni: místo pro tlačítka vpravo na liště KWinu (kwinrc
+    [org.kde.kdecoration2] ButtonsOnRight, výchozí „HIAX“; nápověda H se u terminálů
+    neukazuje, mezera _ = půl tlačítka), velikost tlačítek z breezerc. Bez KDE OKNO["odsazeni"]."""
+    kwin = _kde_sekce("kwinrc", "org.kde.kdecoration2")
+    if kwin is None:
+        return OKNO["odsazeni"]
+    tlacitka = kwin.get("ButtonsOnRight", "HIAX")
+    pocet = sum(1 for c in tlacitka if c not in "H_") + 0.5 * tlacitka.count("_")
+    velikost = (_kde_sekce("breezerc", "Windeco") or {}).get("ButtonSize", "ButtonDefault")
+    return round(pocet * TLACITKO_PX * VELIKOST_TLACITEK.get(velikost, 1.0)) + TLACITKA_OKRAJ_PX
 
 
 def defaults():
@@ -46,18 +101,21 @@ def defaults():
     return {
         "verze": VERSION, "rezim": "auto", "skin": skin.DEFAULT, "tichy": False, "soustredeni": False,
         "nastaveni": "jednoduche",
-        "okno": {**OKNO, "terminaly": sorted(hub.TERMINALS), "backend": "auto"},
-        "zobrazit": {"nalada": True, "temata": True, "emoty": True, "drony": True},
+        "okno": {**OKNO, "odsazeni": odsazeni_tlacitek(), "terminaly": sorted(hub.TERMINALS), "backend": "auto"},
+        "zobrazit": {"nalada": True, "temata": True, "emoty": True, "drony": True, "drony_max": hub.DRONY_MAX},
+        "vzhled": copy.deepcopy(VZHLED),
         "klid": {"emote_s": hub.POP_S, "rozestup_s": hub.POP_GAP_S, "fronta": hub.POP_QUEUE},
         "postavicka": {"ustaleni_s": hub.SETTLE_S, "odchod_s": hub.LEAVE_S, "usnuti_s": fsm.SLEEP_S},
         "nalada": mood.defaults(),
         "temata": topic.defaults(),
         "upozorneni": copy.deepcopy(UPOZORNENI),
+        "zvuky": copy.deepcopy(ZVUKY),
         "statistiky": {"zapnuto": True, "retence_dni": 365, "ukladat_s": 60.0},
         "postup": {"zapnuto": True, "oznamovat_uspechy": True, "ukladat_s": 60.0, **POSTUP_DOPLNKY},
         "agenti": {"gemini": True, "codex": True},
         **vrstvy_defaults(),
         **pohyb_defaults(),
+        "titulek": titulek.defaults(),
     }
 
 
@@ -79,12 +137,14 @@ def pohyb_defaults():
 
 ENUMS = {"rezim": ("auto", "perch", "dock"), "nastaveni": ("jednoduche", "pokrocile"), "okno.strana": ("vlevo", "vpravo"),
          "okno.zakryti": ("navrchu", "schovat", "rada"),
-         "okno.rada_roh": ("vpravo-dole", "vpravo-nahore", "vlevo-dole", "vlevo-nahore")}
+         "okno.rada_roh": ("vpravo-dole", "vpravo-nahore", "vlevo-dole", "vlevo-nahore"),
+         "vzhled.styl": ("moderni", "pixel"), "vzhled.skalovani": ("ostre", "pixel")}
 FREE = ("temata.klobouky", "temata.slova", "temata.nastroje")   # smí mít i vlastní klíče (nová témata, nástroje)
 WORD_LISTS = ("nalada.slova.*", "temata.slova.*")               # seznamy regexů
 RANGES = [   # (vzor klíče, min, max); první shoda platí, jinak čísla ≥ 0
     ("okno.meritko_*", 1, 8), ("okno.snimek_ms", 16, 1000), ("okno.odsazeni", 0, 4000),
     ("okno.mezera", 0, 500), ("okno.okraj", 0, 4000),
+    ("zobrazit.drony_max", 1, 12),
     ("klid.emote_s", 0.1, 60), ("klid.rozestup_s", 0, 600), ("klid.fronta", 0, 10),
     ("postavicka.ustaleni_s", 0, 10), ("postavicka.odchod_s", 0, 3600), ("postavicka.usnuti_s", 1, 86400),
     ("nalada.tau_*", 1, 86400), ("nalada.zaklad_valence", -1, 1), ("nalada.zaklad_aktivace", 0, 1),
@@ -124,7 +184,8 @@ COMMENTS = {
     "okno.meritko_dock": "zvětšení v režimu dock (1–8, i desetinné: 2.505 = 250,5 %)",
     "okno.meritko_perch": "zvětšení na okně terminálu (1–8, i desetinné: 2.505 = 250,5 %)",
     "okno.strana": "u kterého kraje titulku terminálu sedí: vlevo / vpravo (i roh obrazovky)",
-    "okno.odsazeni": "px od kraje titulku (vpravo místo pro tlačítka okna)",
+    "okno.odsazeni": ("px od kraje titulku (vpravo místo pro tlačítka okna); výchozí hodnota se v KDE\n"
+                      "spočítá z tlačítek lišty (kwinrc ButtonsOnRight), jinde 120"),
     "okno.mezera": "px mezi postavičkami u jednoho terminálu",
     "okno.okraj": "px od kraje obrazovky, když sedí v rohu (čeká, nebo řada zakrytých)",
     "okno.zakryti": ("když jiné okno zakryje titulek terminálu: navrchu (zůstane na titulku a to okno\n"
@@ -141,6 +202,7 @@ COMMENTS = {
     "zobrazit.temata": "klobouk podle tématu rozhovoru",
     "zobrazit.emoty": "jednorázové reakce nad hlavou (srdce, fajfka, květinka, …)",
     "zobrazit.drony": "drony za běžící subagenty",
+    "zobrazit.drony_max": "nejvýš tolik dronů (1–12; skin se 3 drony jich vedle postavičky ukáže až 6), další jako „+N“",
     "klid": "pravidlo klidu: výrazné reakce nejdou rychle po sobě",
     "klid.emote_s": "jak dlouho visí emote nad hlavou, s",
     "klid.rozestup_s": "pauza mezi dvěma emoty, s (emote_s + rozestup_s = nejvýš jedna reakce za tu dobu)",
@@ -233,16 +295,18 @@ RANGES += [
     ("statistiky.retence_dni", 1, 3650), ("statistiky.ukladat_s", 10, 3600), ("postup.ukladat_s", 10, 3600),
 ]
 COMMENTS.update({
-    "upozorneni": ("notifikace na ploše a zvuky, když agent skončí, čeká na povolení nebo odpověď či selže;\n"
-                   "nikdy s textem promptu (jen projekt, druh, délka kola, název nástroje)"),
+    "upozorneni": ("notifikace na ploše a zvuky, když agent skončí (i úplný konec všech činností), čeká na povolení\n"
+                   "nebo odpověď či selže; nikdy s textem promptu (jen projekt, druh, délka kola, název nástroje)"),
     "upozorneni.notifikace": "notifikace na ploše (klik na ni přepne do terminálu)",
-    "upozorneni.zvuky": "krátký zvuk k upozornění",
-    "upozorneni.sada": "sada zvuků: jemne / pipani",
+    "upozorneni.zvuky": "krátký zvuk k upozornění; false = žádné zvuky, ani zvukový přehled [zvuky]",
+    "upozorneni.sada": "sada zvuků (i pro zvukový přehled [zvuky]): jemne / pipani / priroda",
     "upozorneni.hlasitost": "hlasitost zvuků, 0–100",
-    "upozorneni.druhy": "na co upozorňovat: " + ", ".join(DRUHY_UPOZORNENI) + " (compact = zhušťování kontextu)",
+    "upozorneni.druhy": ("na co upozorňovat: " + ", ".join(DRUHY_UPOZORNENI) + "\n(dokonceno = kolo skončilo, ale na pozadí"
+                         " ještě něco běží; konec = doběhlo všechno\nvčetně subagentů a úloh na pozadí a agent čeká na tebe;"
+                         " compact = zhušťování kontextu)"),
     "upozorneni.jen_neaktivni": "neupozorňovat, když je okno terminálu té session aktivní (zjišťuje KWin)",
     "upozorneni.cekani_po_s": "povolení a otázka: upozornit, až agent čeká déle než tolik s",
-    "upozorneni.kolo_nad_s": "dokončení: jen u kola delšího než tolik s",
+    "upozorneni.kolo_nad_s": "dokončení s úlohami na pozadí (dokonceno): jen u kola delšího než tolik s; konec platí vždy",
     "upozorneni.v_tichu": ("v tichém režimu, soustředění a nočním klidu: nic / nalehave (jen čekání na tebe,\n"
                            "bez zvuku) / bez_zvuku (všechno, jen potichu)"),
     "upozorneni.nocni_klid": "noční klid \"HH:MM-HH:MM\" (třeba \"22:00-07:00\"), platí jako tichý režim; \"\" = vypnuto",
@@ -264,6 +328,31 @@ COMMENTS.update({
     "agenti.codex": "postavičky pro OpenAI Codex",
 })
 
+# zvukový přehled (familiar/zvuky_prehled.py, docs/zvuky.md); sada a hlavní hlasitost jsou v [upozorneni]
+ENUMS["zvuky.profil"] = PROFILY_ZVUKU
+LIST_ENUMS["zvuky.druhy"] = DRUHY_ZVUKU
+RANGES += [("zvuky.hlasitost_prubehu", 0, 100), ("zvuky.hustota", 1, 20), ("zvuky.klid_nastroju_s", 0, 600),
+           ("zvuky.pripominka_s", 10, 3600), ("zvuky.pripominka_max", 0, 10), ("zvuky.tep_s", 10, 3600)]
+COMMENTS.update({
+    "zvuky": ("zvukový přehled: podle zvuku poznáš, co agent dělá, kdy potřebuje tebe a ve kterém okně\n"
+              "(význam zvuků v docs/zvuky.md, vyzkoušíš je `familiar zvuky`). Sada a hlavní hlasitost jsou\n"
+              "v [upozorneni], tichý režim, soustředění a noční klid umlčí i přehled"),
+    "zvuky.profil": ("ticho (žádné zvuky) / dulezite (jen upozornění a připomínka čekání) / prehled (navíc průběh:\n"
+                     "prompt, nástroje, testy, git, subagenti, přerušení, kontext, příchod a odchod) / vse (navíc tichý\n"
+                     "tep během dlouhé práce)"),
+    "zvuky.hlasitost_prubehu": "hlasitost průběhových zvuků a tepu v % hlavní hlasitosti ([upozorneni] hlasitost), 0–100",
+    "zvuky.hlas_okna": ("každé okno má vlastní hlas: jiná výška a stereo podle polohy terminálu na obrazovce\n"
+                        "(bez polohy podle pořadí oken); varianty se vyrábějí do ~/.cache/familiar/zvuky/"),
+    "zvuky.i_aktivni": "průběhové zvuky i pro okno, které je právě aktivní (důležité řídí [upozorneni] jen_neaktivni)",
+    "zvuky.druhy": "které zvuky přehledu hrát: " + ", ".join(DRUHY_ZVUKU) + "\n(profil určuje, které z nich přicházejí v úvahu)",
+    "zvuky.hustota": "nejvýš tolik zvuků za 10 s ze všech oken; důležité projdou vždy, průběh se zahodí (1–20)",
+    "zvuky.klid_nastroju_s": "zvuk nástroje jen na začátku série, další nejdřív po tolika s (stejný druh až po pauze)",
+    "zvuky.pripominka_s": "agent pořád čeká na tvou odpověď: připomenout po tolika s od upozornění a pak znovu (10–3600)",
+    "zvuky.pripominka_max": "nejvýš tolik připomínek jednoho čekání, každá naléhavější (0 = žádné)",
+    "zvuky.tep_s": "profil vse: tichý tep jednou za tolik s dlouhé práce, když z okna nic jiného nezaznělo",
+    "zvuky.vlastni": "vlastní zvuk (cesta k WAV) pro druh přehledu; přebíjí sadu, \"\" = ze sady (hraje se bez hlasu okna)",
+})
+
 # backend oken (familiar/okna.py, M18): kdo zná polohu cizích oken, posadí postavičky na titulek,
 # hlásí aktivní okno a přepne do terminálu; "auto" podle XDG_CURRENT_DESKTOP a XDG_SESSION_TYPE
 OKNA_BACKENDY = ("auto", "kwin", "x11", "gnome", "zadny")
@@ -272,6 +361,24 @@ COMMENTS["okno.backend"] = ("backend oken: auto (KDE → kwin, GNOME na Waylandu
                             "jinak zadny) / kwin (KWin skripty) / x11 (správce oken s EWMH) / gnome (rozšíření\n"
                             "GNOME Shellu, familiar install --gnome-rozsireni) / zadny (jen dock, aktivní okno\n"
                             "neznámé). Změna platí po restartu daemonu; co je k dispozici, ukáže familiar doctor.")
+
+# vzhled postavičky (familiar/vzhled.py): moderní styl a ostré škálování, stín, přechody; „pixel“ a false
+# = dnešní kreslení
+VZHLED = {"styl": "moderni", "skalovani": "ostre", "stin": True, "prechody": True}
+
+# vzhled (familiar/vzhled.py): bublina, měřič a +N podle stylu; škálování, stín a přechody se dají vypnout
+COMMENTS.update({
+    "vzhled": ("vzhled postavičky: moderni (vyhlazená bublina, měřič kontextu a štítek +N, stín, přechody)\n"
+               "nebo pixel (dnešní pixelová bublina a baterka, nejbližší soused, bez stínu a přechodů);\n"
+               "každou volbu lze zapnout a vypnout zvlášť, pixel + vypnuto = dnešní kreslení"),
+    "vzhled.styl": "moderni (zaoblená bublina, kapsle měřiče, pilulka +N) / pixel (dnešní pixelová kresba)",
+    "vzhled.skalovani": ("ostre (při necelém měřítku sprite nejdřív celočíselně zvětší a pak plynule zmenší:\n"
+                         "pixely jsou stejně velké, vyhlazené jsou jen hrany) / pixel (nejbližší soused: pixely\n"
+                         "střídavě 1 a 2 px). Celočíselné měřítko je v obou režimech stejné"),
+    "vzhled.stin": "měkký tmavý stín pod postavičkou (sedí na světlé i tmavé liště); nemění vstupní oblast okna",
+    "vzhled.prechody": ("příchod se prolne z průhledna a vynoří zdola (krátce), odchod se prolne do průhledna\n"
+                        "v závěru [postavicka] odchod_s; v režimu soustředění a s false skokem jako dřív"),
+})
 
 # odemčené doplňky: klobouk = "" (žádný), "auto" (poslední odemčený) nebo id doplňku druhu klobouk;
 # zamčený doplněk se nenosí, dokud se neodemkne (to config neví, rozhoduje sluzby.py)
@@ -284,6 +391,36 @@ COMMENTS.update({
     "postup.emoty_v_klidu": "odemčené emoty (srdíčko, hvězdička …) občas ukázat, když postavička odpočívá",
     "postup.klid_emote_s": "emote v klidu nejvýš jednou za tolik s (10–3600)",
 })
+
+# titulky oken (familiar/titulek.py, docs/titulky.md); styl není ve výčtu, styly jsou i uživatelské
+ENUMS["titulek.repo_jmeno"] = titulek.REPO_JMENO
+RANGES += [("titulek.snimek_ms", 16, 1000), ("titulek.max_sirka", 0.2, 1)]
+COMMENTS.update({
+    "titulek": ("titulek okna terminálu: lépe formulovaný text (repo, složka, větev, téma) a vlastní styl\n"
+                "(plamen, neon, pixelové písmo, animace podle stavu agenta), kreslený průhledným oknem přes\n"
+                "titulkovou lištu. Styly upravuje `familiar titulky`, popis v docs/titulky.md"),
+    "titulek.zapnuto": "kreslit stylizovaný titulek přes lištu terminálu (perch)",
+    "titulek.styl": ("id stylu: " + ", ".join(titulek.PREDVOLBY) + " nebo vlastní\n"
+                     "z ~/.config/familiar/titulky/<id>.toml (stejné id přebije předvolbu)"),
+    "titulek.sablona": ("text titulku: pole {" + "} {".join(list(titulek.POLE)[:8]) + "}\n{"
+                        + "} {".join(list(titulek.POLE)[8:]) + "} (popis v docs/titulky.md);\n"
+                        "[…] = volitelný úsek, vypíše se, jen když všechna pole v něm mají hodnotu;\n"
+                        "\\[ \\] \\{ \\} = doslovné znaky; neznámé pole zůstane doslovně"),
+    "titulek.repo_jmeno": "{repo}: slozka (jméno kořenové složky repa) / remote (z URL origin, jinak složka)",
+    "titulek.prepsat": "zapisovat text i do skutečného titulku (OSC 2 do tty), uvidí ho i lišta úloh a přepínač oken",
+    "titulek.animace": "animovat styl (false = vždy první snímek; soustředění animace vypíná také)",
+    "titulek.snimek_ms": "perioda animace titulku, ms (16–1000)",
+    "titulek.max_sirka": "titulek zabere nejvýš tolik šířky lišty (0,2–1); delší text se zkrátí nebo posouvá",
+})
+
+
+def _titulek_styl(val):
+    if not titulek.ID_RE.fullmatch(val):
+        return f"id stylu musí být [a-z0-9_-]+, je {_fmt(val)}"
+    if not titulek.je_predvolba(val) and not os.path.isfile(os.path.join(titulek.styly_dir(), val + ".toml")):
+        return (f"styl {_fmt(val)} neexistuje, k dispozici: {', '.join(titulek.PREDVOLBY)}"
+                f" a soubory v {_short(titulek.styly_dir())}")
+    return None
 
 
 # --- validace ---------------------------------------------------------------
@@ -408,6 +545,11 @@ class _Checker:
             return f"musí být HH:MM-HH:MM (např. \"22:00-07:00\") nebo \"\", je {_fmt(val)}"
         if path.startswith("temata.klobouky.") and val and val not in sprites.HATS:
             return f"neznámý klobouk {_fmt(val)}, možnosti: {', '.join(sprites.HATS)} nebo \"\""
+        if path == "titulek.styl":
+            return _titulek_styl(val)
+        if path == "titulek.sablona" and (nezname := titulek.nezname_pole(val)):
+            self.warn(path, "neznámé pole " + ", ".join("{" + p + "}" for p in nezname)
+                      + " – zůstane v titulku doslovně")
         return None
 
     def _list(self, path, val, kind):

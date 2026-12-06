@@ -5,7 +5,7 @@ import json, os, socket, statistics, subprocess, sys, tempfile, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -506,6 +506,178 @@ def test_bubble_long_command_offers_only_deny(app, tmp_path):
     b.povoleni(3, {"nastroj": "Bash", "co": "\n".join(radky[:6]), "vzdy": "Bash(echo:*) [projekt]"})
     assert not b.neuplne and [v for v, _ in b.tlacitka] == ["allow", "deny", "allow_always"]
     assert [t for t, s in b.radky if s == bublina.KOD] == radky[:6]     # každý řádek příkazu zvlášť
+    b.close()
+
+
+@pytest.mark.parametrize("vzhled", ["moderni", "pixel"])
+def test_bubble_vzhledy_tlacitka_v_tele(app, vzhled):
+    b = bublina.Bublina(scale=3, vzhled=vzhled)
+    b.povoleni(1, {"nastroj": "Bash", "co": "ls -la\npytest -q", "vzdy": "Bash(ls:*) [projekt]"})
+    oblasti = [r for _, r in b.tlacitka]
+    assert [v for v, _ in b.tlacitka] == ["allow", "deny", "allow_always"]
+    assert all(b.telo.contains(r.translated(b.telo.topLeft())) for r in oblasti)
+    assert all(a.right() < c.left() for a, c in zip(oblasti, oblasti[1:]))
+    assert b.width() > b.telo.width() and b.height() > b.telo.height()     # ocásek a stín mimo tělo
+
+
+def test_bubble_moderni_tlacitka_stejne_siroka_a_zamek(app):
+    b, hodiny, got = bublina_s_hodinami()          # výchozí vzhled je moderni
+    assert b.vzhled == bublina.MODERNI
+    b.povoleni(1, {"nastroj": "Bash", "co": "ls", "vzdy": "Bash(ls:*)"})
+    assert len({r.width() for _, r in b.tlacitka}) == 1
+    assert b.telo.contains(b.pruh.translated(b.telo.topLeft()))
+    assert b.zamceno() and b._zamek_podil() == 0            # po zobrazení zamčeno, proužek prázdný
+    hodiny.t += bublina.ZAMEK_S / 2
+    assert b._zamek_podil() == pytest.approx(0.5)
+    hodiny.t += bublina.ZAMEK_S
+    assert not b.zamceno() and b._zamek_podil() == 1
+    b.close()
+
+
+def test_bubble_set_vzhled_za_behu(app):
+    b = bublina.Bublina(scale=3)
+    b.povoleni(1, {"nastroj": "Bash", "co": "ls", "vzdy": "Bash(ls:*)"})
+    rozmer, volby = (b.width(), b.height()), [v for v, _ in b.tlacitka]
+    b.set_vzhled(bublina.PIXEL)
+    assert b.vzhled == bublina.PIXEL and b.font.pixelSize() == 12 and (b.width(), b.height()) != rozmer
+    assert [v for v, _ in b.tlacitka] == volby
+    b.set_vzhled(bublina.MODERNI)
+    assert b.font.pixelSize() == 13 and (b.width(), b.height()) == rozmer
+    with pytest.raises(ValueError):
+        b.set_vzhled("neznamy")
+    with pytest.raises(ValueError):
+        bublina.Bublina(vzhled="jiny")
+    b.close()
+
+
+def test_bubble_motiv_podle_palety(app, monkeypatch):
+    from PySide6.QtGui import QColor
+    b = bublina.Bublina(scale=3)
+    monkeypatch.setattr(b, "_tmavy", lambda: True)
+    tmavy = b._barvy()
+    assert QColor(tmavy["papir"]).alpha() == 247 and tmavy["text"] == "#f2f3f5"
+    monkeypatch.setattr(b, "_tmavy", lambda: False)
+    svetly = b._barvy()
+    assert svetly["text"] == "#1d1f23" and QColor(svetly["papir"]).lightness() > 240
+    b2 = bublina.Bublina(scale=3, barvy={"allow": "#00ff00"})
+    assert b2._barvy()["allow"] == "#00ff00"
+    b.close(), b2.close()
+
+
+def test_bubble_nabeh_dobehne(app):
+    b, hodiny, got = bublina_s_hodinami()
+    b.text("čte hub.py")
+    b.show()                                        # náběh začíná při zobrazení
+    assert b._prubeh() == 0 and b._animuje()
+    hodiny.t += bublina.NAB_S / 2
+    assert 0 < b._prubeh() < 1
+    hodiny.t += bublina.NAB_S
+    assert b._prubeh() == 1 and not b._animuje()    # po doběhnutí se už nic nepřekresluje
+    b.close()
+
+
+def test_bubble_moderni_ocasek_vymeni_okraj(app):
+    b = bublina.Bublina(scale=3)
+    b.text("čte hub.py")
+    w, h = b.width(), b.height()
+    b.set_ocas(None, bublina.VPRAVO)
+    dw, dh = b.width() - w, b.height() - h
+    assert dw == -dh == bublina._ocas_m(3) - (2 * 3 + 2)  # ocásek zabere šířku, stín výšku
+    b.set_ocas(None, bublina.VLEVO)
+    assert b.telo.left() == bublina._ocas_m(3)
+    b.close()
+
+
+def test_bubble_moderni_ocasek_citelny_a_s_kapkou(app):
+    """Ocásek do strany se při malém měřítku čte (dlouhý vůči tělu), při velkém nepřeroste strop;
+    špička míří ven z těla až k okraji okna."""
+    delky = [bublina._ocas_m(s) for s in range(1, 9)]
+    assert delky == sorted(delky) and max(delky) == bublina.OCAS_M_MAX
+    assert max(bublina._ocas_pul(s) for s in range(1, 9)) == bublina.OCAS_PUL_MAX
+    for s in (2, 3, 4):
+        b = bublina.Bublina(scale=s)
+        b.text("čte hub.py")
+        for smer in (bublina.VLEVO, bublina.VPRAVO, bublina.DOLU, bublina.NAHORU):
+            b.set_ocas(None, smer)
+            t = b.telo
+            r = b._ocas_cesta(QRectF(t.x(), t.y(), t.width(), t.height())).boundingRect()
+            ven = {bublina.VLEVO: t.left() - r.left(), bublina.VPRAVO: r.right() - (t.left() + t.width()),
+                   bublina.NAHORU: t.top() - r.top(), bublina.DOLU: r.bottom() - (t.top() + t.height())}[smer]
+            okraj = {bublina.VLEVO: r.left(), bublina.VPRAVO: b.width() - r.right(),
+                     bublina.NAHORU: r.top(), bublina.DOLU: b.height() - r.bottom()}[smer]
+            assert ven == pytest.approx(bublina._ocas_m(s) - 1, abs=0.1) and okraj == pytest.approx(1, abs=0.1)
+            if smer in (bublina.VLEVO, bublina.VPRAVO):
+                assert ven >= 10 and ven >= t.height() / 3, (s, ven, t.height())   # čte se jako ocásek
+        b.close()
+
+
+def _alfa_okraju(b, dpr):
+    """Nejvyšší alfa v krajních řádcích a sloupcích okna bubliny vykreslené při daném dpr."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImage
+    img = QImage(QSize(round(b.width() * dpr), round(b.height() * dpr)), QImage.Format_ARGB32)
+    img.setDevicePixelRatio(dpr)
+    img.fill(0)
+    b.render(img)
+    w, h = img.width(), img.height()
+    a = lambda x, y: img.pixelColor(x, y).alpha()
+    return img, {bublina.NAHORU: max(a(x, 0) for x in range(w)), bublina.DOLU: max(a(x, h - 1) for x in range(w)),
+                 bublina.VLEVO: max(a(0, y) for y in range(h)), bublina.VPRAVO: max(a(w - 1, y) for y in range(h))}
+
+
+@pytest.mark.parametrize("dpr", [1, 1.25, 1.5, 2])
+@pytest.mark.parametrize("tmavy", [False, True])
+def test_bubble_moderni_stin_ani_ocasek_neorizne(app, monkeypatch, dpr, tmavy):
+    """Okraje okna (_marze) sedí s kresbou: na kraji okna je nejvýš nejslabší vrstva stínu (nic se
+    neuřízne, ani pod stínem posunutým dolů), špička ocásku končí těsně u okraje (míří k postavičce)."""
+    for s in (2, 3, 4, 8):
+        b = bublina.Bublina(scale=s)
+        monkeypatch.setattr(b, "_tmavy", lambda: tmavy)
+        b.text("čte hub.py")
+        m = bublina._stin_m(s)
+        vrstva = 255 * (1 - (1 - b._barvy()["stin"]) ** (1 / m))
+        for smer in (bublina.VLEVO, bublina.VPRAVO, bublina.DOLU, bublina.NAHORU):
+            b.set_ocas(None, smer)
+            img, okraje = _alfa_okraju(b, dpr)
+            assert all(v <= vrstva + 1 for v in okraje.values()), (s, smer, okraje, vrstva)
+            w, h, k = img.width(), img.height(), int(2 * dpr) + 1      # špička kreslená do 2 px od okraje
+            pas = {bublina.VLEVO: [(x, y) for x in range(k) for y in range(h)],
+                   bublina.VPRAVO: [(w - 1 - x, y) for x in range(k) for y in range(h)],
+                   bublina.NAHORU: [(x, y) for y in range(k) for x in range(w)],
+                   bublina.DOLU: [(x, h - 1 - y) for y in range(k) for x in range(w)]}[smer]
+            assert max(img.pixelColor(x, y).alpha() for x, y in pas) > 2 * vrstva + 10, (s, smer)
+        b.close()
+
+
+def test_bubble_moderni_vyska_nezavisi_na_ocasku_dolu_nahoru(app):
+    """Dock přehazuje bublinu nad/pod buňku podle výšky s předchozím směrem: DOLU a NAHORU (a stejně
+    VLEVO a VPRAVO) musí mít stejně velké okno."""
+    for s in range(1, 9):
+        b = bublina.Bublina(scale=s)
+        b.text("hotovo!")
+        rozmer = {}
+        for smer in (bublina.VLEVO, bublina.VPRAVO, bublina.DOLU, bublina.NAHORU):
+            b.set_ocas(None, smer)
+            rozmer[smer] = (b.width(), b.height())
+        assert rozmer[bublina.DOLU] == rozmer[bublina.NAHORU] and rozmer[bublina.VLEVO] == rozmer[bublina.VPRAVO]
+        b.close()
+
+
+@pytest.mark.parametrize("dpr", [1, 1.25, 1.5, 2])
+def test_bubble_hrany_ostre_pri_dpr(app, dpr):
+    from PySide6.QtCore import QRectF
+    r = bublina._ostra(QRectF(3.2, 5.0, 20.0, 11.3), dpr)
+    for x in (r.left(), r.right(), r.top(), r.bottom()):
+        assert abs(x * dpr - round(x * dpr)) < 1e-9     # hrana na celém fyzickém pixelu
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImage
+    b = bublina.Bublina(scale=2)
+    b.povoleni(1, {"nastroj": "Bash", "co": "ls"})
+    img = QImage(QSize(int(b.width() * dpr) + 1, int(b.height() * dpr) + 1), QImage.Format_ARGB32)
+    img.setDevicePixelRatio(dpr)
+    img.fill(0)
+    b.render(img)
+    assert not img.isNull()
     b.close()
 
 

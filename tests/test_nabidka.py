@@ -330,3 +330,64 @@ def test_oprava_v_panelu_zmeni_naladu_postavicky(ui):
     assert fam.mood.label == "zmatek"
     assert p.stav["nalada"] == "zmatek" and p.tlacitka["zmatek"].property("aktualni")
     assert "převzala" in p.zprava.text()
+
+
+# --- podnabídka Titulek (docs/titulky.md) ---
+
+def test_nabidka_titulek(ui, home, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from familiar import titulek
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(home / "run"))
+    os.makedirs(home / "run", mode=0o700)
+    a = nab(ui, 7)
+    for k in ("Titulek/Překryv titulku", "Titulek/Styl pro toto okno", "Titulek/Vlastní text…",
+              "Titulek/Vlastní šablona…", "Titulek/Zpět na výchozí", "Titulek/Editor titulků…"):
+        assert k in a, k
+    assert not a["Titulek/Překryv titulku"].isChecked() and not a["Titulek/Zpět na výchozí"].isEnabled()
+    click(a["Titulek/Překryv titulku"])
+    assert config.load()["titulek"]["zapnuto"] is True
+    # styl jen pro toto okno: přepis pro pid procesu
+    styly = {b.text(): b for b in a["Titulek/Styl pro toto okno"].menu().actions()}
+    assert styly["Výchozí (nativni)"].isChecked() and "Plamen" in styly
+    click(styly["Plamen"])
+    p = titulek.Prepisy()
+    assert p.nacti() == {"7": {"styl": "plamen"}}
+    a = nab(ui, 7)
+    assert a["Titulek/Zpět na výchozí"].isEnabled()
+    assert {b.text(): b for b in a["Titulek/Styl pro toto okno"].menu().actions()}["Plamen"].isChecked()
+    # vlastní text (předvyplněný) a šablona; prázdný text = zrušit
+    dotazy = []
+
+    def dotaz(parent, nadpis, popis, echo, text):
+        dotazy.append(text)
+        return odpoved[0], True
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(dotaz))
+    odpoved = ["  Anténa F3.8 "]
+    click(a["Titulek/Vlastní text…"])
+    assert p.nacti()["7"] == {"styl": "plamen", "text": "Anténa F3.8"}
+    odpoved = ["{repo}"]
+    click(a["Titulek/Vlastní šablona…"])
+    assert dotazy[-1] == config.defaults()["titulek"]["sablona"]
+    assert p.nacti()["7"] == {"styl": "plamen", "sablona": "{repo}"}      # šablona ruší pevný text
+    odpoved = [""]
+    click(a["Titulek/Vlastní text…"])
+    assert p.nacti()["7"] == {"styl": "plamen", "sablona": "{repo}"}
+    click(a["Titulek/Zpět na výchozí"])
+    assert p.nacti() == {}
+
+
+def test_nabidka_titulek_editor_a_lista(ui, monkeypatch):
+    a = nab(ui, None)
+    assert "Titulek/Překryv titulku" in a and "Titulek/Editor titulků…" in a
+    assert "Titulek/Vlastní text…" not in a and "Titulek/Styl pro toto okno" not in a
+    from familiar import titulek_editor
+    otevreno = []
+    monkeypatch.setattr(titulek_editor, "otevri", lambda parent=None, styl=None: otevreno.append(styl))
+    monkeypatch.setattr(nabidka, "editor_titulku_je", lambda: True)
+    a = nab(ui, 7)
+    assert a["Titulek/Editor titulků…"].isEnabled()
+    click(a["Titulek/Editor titulků…"])
+    assert otevreno == ["nativni"]
+    monkeypatch.setattr(nabidka, "editor_titulku_je", lambda: False)
+    a = nab(ui, None)
+    assert not a["Titulek/Editor titulků…"].isEnabled()

@@ -160,6 +160,7 @@ def checks():
             + (f", {len(cfg.warnings)} varování" if cfg.warnings else ""))
 
     add(*povoleni_check(cfg))
+    add(*titulky_check(cfg, pid))
 
     skin_log = logging.getLogger(skin.__name__)
     skin_log.disabled = True        # chybu skinu ukáže řádek níže, ne varování na stderr
@@ -172,6 +173,7 @@ def checks():
     if cfg["upozorneni"]["zvuky"]:
         ok, detail = zvuky()
         add(ok, "přehrávání zvuků", detail)
+        add(*zvukovy_prehled(cfg))
 
     lp = str(log.log_path())
     old = [os.path.getsize(f) for f in (f"{lp}.{i}" for i in range(1, log.BACKUPS + 1)) if os.path.exists(f)]
@@ -197,6 +199,26 @@ def zvuky():
     return True, "QSoundEffect (QtMultimedia)" if zpusob == "qt" else zpusob
 
 
+def zvukovy_prehled(cfg):
+    """(ok, název, podrobnost) zvukového přehledu: profil, sada a zda jde zapisovat cache variant
+    s hlasem okna (bez ní hraje jen balíčkové zvuky bez hlasu); None = jen varování."""
+    from familiar import synteza
+    z, u = cfg["zvuky"], cfg["upozorneni"]
+    profil = z.get("profil", "dulezite")
+    detail = f"profil {profil}, sada {u['sada']}"
+    if profil == "ticho":
+        return True, "zvukový přehled", detail + " (žádné zvuky)"
+    if not z.get("hlas_okna", True):
+        return True, "zvukový přehled", detail + ", hlas okna vypnutý"
+    cache = synteza.cache_dir()
+    d = cache
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    if not os.access(d, os.W_OK):
+        return None, "zvukový přehled", f"{detail}; do {config._short(cache)} nejde zapisovat, okna bez vlastního hlasu"
+    return True, "zvukový přehled", f"{detail}, hlas okna (varianty v {config._short(cache)})"
+
+
 def povoleni_check(cfg):
     """(ok, název, podrobnost) pro povolení z bubliny; ok None = jen varování (exit 0):
     zapnuto v configu, ale hook PermissionRequest v settings.json chybí."""
@@ -212,6 +234,29 @@ def povoleni_check(cfg):
     if hook:
         return True, name, "hook nainstalován, v configu vypnuto (klient hned skončí; [povoleni] zapnuto = true)"
     return True, name, "vypnuto"
+
+
+def titulky_check(cfg, pid):
+    """(ok, název, podrobnost) pro titulky oken (docs/titulky.md); ok None = jen varování:
+    zapnuto, ale backend perch neumí nebo daemon běží v docku (titulek se pak nekreslí)."""
+    t, name = cfg["titulek"], "titulky oken"
+    if not t["zapnuto"]:
+        return True, name, "vypnuto ([titulek] zapnuto, nabídka postavičky → Titulek)"
+    detail = f"zapnuto, styl {t['styl']}, prepsat {'ano' if t['prepsat'] else 'ne'}"
+    if t["prepsat"]:
+        try:
+            env = install._load_settings().get("env") or {}
+        except (ValueError, OSError, AttributeError):
+            env = {}
+        if str(env.get("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "")) not in ("1", "true"):
+            detail += (" (Claude Code titulek přepisuje po svém; vypne to env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1"
+                       " v ~/.claude/settings.json)")
+    backend = okna.zvol(cfg["okno"]["backend"])[0]
+    if backend not in ("kwin", "x11", "gnome"):
+        return None, name, f"{detail}; backend {backend} perch neumí, titulek se nekreslí"
+    if pid and paths.daemon_mode() == "dock":
+        return None, name, f"{detail}; daemon běží v režimu dock, titulek se kreslí jen v perch"
+    return True, name, f"{detail}, backend {backend} (perch)"
 
 
 SNW = ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties.Get",

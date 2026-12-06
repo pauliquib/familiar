@@ -87,6 +87,7 @@ def main():
 
     cfg = config.defaults()
     cfg["rezim"] = "auto"
+    cfg["titulek"]["zapnuto"] = True        # okno titulku: bez rámečku (lišty) schované
     hub = Hub(reap=False, bind=False, cfg=cfg, transcripts=False)
     hub.receive({"v": 1, "source": "claude-code", "pid": 7, "ts": time.time(),
                  "raw": {"hook_event_name": "SessionStart", "session_id": "s", "cwd": "/home/x/p"}})
@@ -140,6 +141,13 @@ def main():
     s.nastav(term, "_NET_FRAME_EXTENTS", "CARDINAL", [2, 3, 30, 4])     # rámeček správce oken
     m = s.model(term)
     out["ramecek"] = [m["frameGeometry"][k] for k in ("x", "y", "width", "height")]
+    kolo()
+    perches.titulky.snimek()        # vlastní časovač titulků: velikost podle hlášené lišty
+    kolo()
+    tw = perches.titulky.okna.get(4242)        # lišta 30 px z _NET_FRAME_EXTENTS: okno titulku na ní
+    out["titulek"] = bool(tw) and tw.isVisible() and [tw.x(), tw.y(), tw.width(), tw.height()]
+    out["lista"] = views.zpravy.listy.get(str(tw.cislo)) if tw else None
+    out["titulek_nad"] = w.isVisible()          # postavička zůstala (zvedla se nad okno titulku)
     s.nastav(term, "_GTK_FRAME_EXTENTS", "CARDINAL", [10, 10, 10, 10])    # stíny CSD
     s._staticke.clear()
     out["csd"] = [s.model(term)["clientGeometry"][k] for k in ("x", "y", "width", "height")]

@@ -185,13 +185,24 @@ def test_notifikace_podle_aktivniho_okna(home):
     assert all(titulek != "projekt7" for titulek, _ in texty(d))      # terminál aktivní
     okno.pid = 1                        # uživatel je v jiném okně
     hub.receive(msg(T0 + 70, "UserPromptSubmit", prompt="x"))
-    hub.receive(msg(T0 + 140, "Stop"))
-    assert ("projekt7", "Hotovo za 1 min 10 s") in texty(d)
+    hub.receive(msg(T0 + 140, "Stop", background_tasks=[{"type": "shell", "status": "running"}]))
+    assert ("projekt7", "Hotovo za 1 min 10 s, na pozadí běží ještě 1") in texty(d)
     assert p.hrane and all(SECRET not in str(a) for a in d.zobrazeno)
     okno.pid = None                     # bez KWinu: neznámé = neaktivní
     hub.receive(msg(T0 + 200, "UserPromptSubmit", prompt="x"))
-    hub.receive(msg(T0 + 205, "Stop"))   # krátké kolo
+    hub.receive(msg(T0 + 205, "Stop", background_tasks=[{}]))   # krátké kolo
     assert sum(t.startswith("Hotovo za") for _, t in texty(d)) == 1
+
+
+def test_uplny_konec_ceka_na_uzivatele(home):
+    hub, s, d, _ = mk(home)
+    hub.receive(msg(T0, "UserPromptSubmit", prompt="x"))
+    hub.receive(msg(T0 + 5, "Stop"))    # krátké kolo, nic na pozadí: konec platí vždy
+    assert [x for x in texty(d) if x[0] == "projekt7"] == [("projekt7", "Vše hotovo, čeká na tebe (kolo 5 s)")]
+    assert next(a for a in d.zobrazeno if a[3] == "projekt7")[7] == 0      # nevyprší samo, čeká na další prompt
+    nid = s.upoz.ids[7]
+    hub.receive(msg(T0 + 60, "UserPromptSubmit", prompt="dál"))
+    assert d.zavreno == [nid] and 7 not in s.upoz.ids
 
 
 def test_cekani_a_zruseni_odpovedi(home):
@@ -230,10 +241,11 @@ def test_cekani_zrusi_konec_nastroje_i_odpoved_v_bubline(home, app):
 def test_hotovo_od_zacatku_skutecneho_kola(home):
     hub, s, d, _ = mk(home)
     hub.receive(msg(T0, "UserPromptSubmit", prompt="x"))
-    hub.receive(msg(T0 + 10, "Stop"))
+    hub.receive(msg(T0 + 10, "Stop", background_tasks=[{"type": "subagent", "status": "running"}]))
+    assert all(t != "projekt7" for t, _ in texty(d))   # krátké kolo s úlohou na pozadí: ještě není konec
     hub.receive(msg(T0 + 1000, "SubagentStop", agent_id="a1", agent_type="Explore"))   # úloha na pozadí
     hub.receive(msg(T0 + 1040, "Stop"))
-    assert ("projekt7", "Hotovo za 40 s") in texty(d)
+    assert [x for x in texty(d) if x[0] == "projekt7"] == [("projekt7", "Vše hotovo, čeká na tebe (kolo 40 s)")]
 
 
 def test_uspechy_oznameni_a_notifikace(home):

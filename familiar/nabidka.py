@@ -10,13 +10,17 @@
 # z panelu nálady se zahodí (data jsou z nahrávky, ne z tvé práce).
 # Akce nabídky běží až po jejím zavření (QTimer 0), protože přepnutí režimu zavře
 # okno, ze kterého nabídka vyskočila.
-import copy, logging, os, time
+# Podnabídka Titulek (docs/titulky.md): překryv titulku zapnout/vypnout ([titulek] zapnuto), u postavičky
+# navíc styl, vlastní text a šablona jen pro její okno (titulek.Prepisy, klíč = pid procesu)
+# a editor stylů (familiar/titulek_editor.py, když je nainstalovaný).
+# Podnabídka Zvukový přehled (v liště): profil zvuků [zvuky] profil (ticho/důležité/přehled/vše).
+import copy, importlib.util, logging, os, time
 
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QIcon, QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMenu, QMessageBox, QSystemTrayIcon
 
-from familiar import config, nastaveni, paths, skin as skins
+from familiar import config, nastaveni, paths, skin as skins, titulek
 from familiar.fsm import GONE, SLEEPING
 
 PANEL_MS = 5000         # obnova otevřených panelů nálady
@@ -24,6 +28,14 @@ OBNOVA_MS = 1000        # kontrola, zda se změnil obsah nabídky v liště a ik
 SKINY_S = 10.0          # seznam skinů se čte z disku nejvýš jednou za tolik s
 IKONA_PX = 64
 lg = logging.getLogger("familiar.nabidka")
+
+
+def editor_titulku_je():
+    """Je editor stylů titulku (familiar/titulek_editor.py) k dispozici?"""
+    try:
+        return importlib.util.find_spec("familiar.titulek_editor") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def ikona(skin, spi=False):
@@ -122,6 +134,8 @@ class Ovladani(QObject):
             u = cfg["upozorneni"]
             self._prepinac(menu, "Notifikace", u["notifikace"], lambda on: self.uloz({"upozorneni.notifikace": on}))
             self._prepinac(menu, "Zvuky", u["zvuky"], lambda on: self.uloz({"upozorneni.zvuky": on}))
+            self._profil_zvuku(menu)
+        self._titulek(menu, fam)
         menu.addSeparator()
         cil = "dock" if self.views.mode == "perch" else "perch"
         a = self._akce(menu, f"Přepnout na {cil}", lambda: self.prepni_rezim(cil))
@@ -142,6 +156,137 @@ class Ovladani(QObject):
         menu.addSeparator()
         self._akce(menu, "Ukončit familiara", self.ukoncit)
         return menu
+
+    PROFILY_ZVUKU = (("ticho", "Ticho"), ("dulezite", "Jen důležité"), ("prehled", "Přehled práce"),
+                     ("vse", "Vše (i tep)"))
+
+    def _profil_zvuku(self, menu):
+        """Podnabídka Zvukový přehled: profil [zvuky] (docs/zvuky.md). Volba jiného profilu než
+        ticho zapne i vypnuté zvuky upozornění (bez nich by přehled mlčel)."""
+        sub = menu.addMenu("Zvukový přehled")
+        profil = (self.cfg.get("zvuky") or {}).get("profil", "dulezite")
+        grp = QActionGroup(sub)
+        for p, text in self.PROFILY_ZVUKU:
+            def zvol(on, p=p):
+                if on:
+                    self.uloz({"zvuky.profil": p, **({} if p == "ticho" else {"upozorneni.zvuky": True})})
+            grp.addAction(self._prepinac(sub, text, p == profil, zvol))
+        return sub
+
+    def _titulek(self, menu, fam):
+        """Podnabídka Titulek: překryv (config), u postavičky styl, text a šablona jejího okna."""
+        sub = menu.addMenu("Titulek")
+        a = self._prepinac(sub, "Překryv titulku", self.cfg["titulek"]["zapnuto"],
+                           lambda on: self.uloz({"titulek.zapnuto": on}))
+        if self.views.mode != "perch":
+            a.setToolTip("kreslí se jen v režimu perch (na okně terminálu)")
+        if fam is not None:
+            prepis = self.prepisy().pro(fam.pid)
+            styly = sub.addMenu("Styl pro toto okno")
+            grp = QActionGroup(styly)
+            vychozi = self.cfg["titulek"]["styl"]
+            grp.addAction(self._prepinac(styly, f"Výchozí ({vychozi})", not prepis.get("styl"),
+                                         lambda on: on and self.prepis_titulku(fam.pid, styl=None)))
+            styly.addSeparator()
+            for sid, styl in self.styly_titulku().items():
+                grp.addAction(self._prepinac(styly, styl.get("nazev") or sid, prepis.get("styl") == sid,
+                                             lambda on, sid=sid: on and self.prepis_titulku(fam.pid, styl=sid)))
+            self._akce(sub, "Vlastní text…", lambda: self.vlastni_text(fam.key))
+            self._akce(sub, "Vlastní šablona…", lambda: self.vlastni_sablona(fam.key))
+            a = self._akce(sub, "Zpět na výchozí", lambda: self.prepis_titulku(fam.pid, zpet=True))
+            a.setEnabled(bool(prepis))
+            if self.demo:       # pidy dema jsou z nahrávky
+                for a in sub.actions()[1:]:
+                    a.setEnabled(False)
+        sub.addSeparator()
+        a = self._akce(sub, "Editor titulků…", lambda: self.otevri_editor_titulku(fam))
+        a.setEnabled(not self.demo and editor_titulku_je())
+        return sub
+
+    def _titulky(self):
+        """titulek_okno.Titulky běžícího pohledu perch, nebo None."""
+        return getattr(getattr(self.views, "view", None), "titulky", None)
+
+    def prepisy(self):
+        """Přepisy titulků: ty, které čte okno titulku (perch), jinak vlastní (soubor je společný)."""
+        t = self._titulky()
+        p = t.prepisy if t is not None else getattr(self, "_prepisy", None)
+        if p is None:
+            p = self._prepisy = titulek.Prepisy()
+            p.nacti()
+        else:
+            p.obnov()       # mezitím mohl zapsat `familiar titulek` nebo editor
+        return p
+
+    def styly_titulku(self):
+        t = self._titulky()
+        try:
+            return t.styly() if t is not None else titulek.styly()
+        except Exception:
+            lg.exception("styly titulku nejdou načíst")
+            return dict(titulek.PREDVOLBY)
+
+    def prepis_titulku(self, pid, zpet=False, **pole):
+        """Přepis okna procesu pid (text, sablona, styl; None/"" = smazat), zpet = celý zrušit."""
+        p = self.prepisy()
+        try:
+            ok = p.zrus(pid) if zpet else p.nastav(pid, **pole)
+        except ValueError as e:
+            lg.warning("přepis titulku: %s", e)
+            return False
+        if not ok:
+            self.upozornit("Přepis titulku se nepodařilo uložit (podrobnosti v logu).")
+        return ok
+
+    def _dotaz(self, nadpis, popis, text):
+        """Jednořádkový dotaz; vrací text, nebo None (zrušeno)."""
+        text, ok = QInputDialog.getText(None, nadpis, popis, QLineEdit.EchoMode.Normal, text)
+        return text if ok else None
+
+    def vlastni_text(self, key):
+        """Pevný text titulku okna postavičky (předvyplněný tím, co v titulku teď je)."""
+        fam = self.hub.fams.get(key)
+        if fam is None:
+            return
+        t = self._titulky()
+        try:
+            ted = self.prepisy().pro(fam.pid).get("text") or (t.text(fam) if t is not None else "")
+        except Exception:
+            lg.exception("text titulku nejde zjistit")
+            ted = ""
+        text = self._dotaz("Titulek okna", f"Vlastní text titulku ({fam.name}); prázdné = zpět na šablonu:", ted)
+        if text is not None:
+            self.prepis_titulku(fam.pid, text=text.strip() or None)
+
+    def vlastni_sablona(self, key):
+        """Šablona jen pro okno postavičky; prázdná nebo stejná jako v nastavení = žádná."""
+        fam = self.hub.fams.get(key)
+        if fam is None:
+            return
+        vychozi = self.cfg["titulek"]["sablona"]
+        ted = self.prepisy().pro(fam.pid).get("sablona") or vychozi
+        pole = " ".join("{" + p + "}" for p in titulek.POLE)
+        text = self._dotaz("Titulek okna", f"Šablona titulku ({fam.name}); prázdné = výchozí z nastavení.\n"
+                                          f"Pole: {pole}\n[…] = vypíše se, jen když všechna pole v něm mají hodnotu",
+                           ted)
+        if text is not None:
+            text = text.strip()
+            self.prepis_titulku(fam.pid, sablona=text if text != vychozi else None,
+                                text=None)      # pevný text by šablonu přebil
+
+    def otevri_editor_titulku(self, fam=None):
+        """Editor stylů titulku (familiar/titulek_editor.py) s právě použitým stylem okna."""
+        try:
+            from familiar import titulek_editor
+        except ImportError:
+            lg.warning("editor titulků není nainstalovaný")
+            return None
+        sid = None
+        t = self._titulky()
+        if fam is not None:
+            sid = t.styl_id(fam) if t is not None else (self.prepisy().pro(fam.pid).get("styl")
+                                                        or self.cfg["titulek"]["styl"])
+        return titulek_editor.otevri(None, styl=sid)
 
     def popup(self, widget, key, pos):
         """Nabídka u postavičky; widget drží odkaz, i kdyby ho mezitím pohled zavřel."""
@@ -300,7 +445,8 @@ class Ovladani(QObject):
             return
         cfg, fams = self.cfg, self.postavicky()
         sig = (cfg["zobrazit"]["emoty"], cfg["tichy"], cfg["soustredeni"], cfg["skin"], self.views.mode,
-               cfg["upozorneni"]["notifikace"], cfg["upozorneni"]["zvuky"],
+               cfg["upozorneni"]["notifikace"], cfg["upozorneni"]["zvuky"], cfg["titulek"]["zapnuto"],
+               (cfg.get("zvuky") or {}).get("profil"),
                self.views.kwin_failed, self.hub.spi, tuple((f.key, f.name) for f in fams), tuple(self.skiny()))
         if sig != self._menu_sig:
             self._menu_sig = sig

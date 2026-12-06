@@ -43,6 +43,7 @@ KONEC_KOLA = ("agent.done", "agent.failed", "agent.interrupted", "session.end")
 POP_S = 2.5         # jak dlouho visí emote nad hlavou
 POP_GAP_S = 2.5     # pravidlo klidu: nejvýš jedna výrazná reakce za 5 s
 POP_QUEUE = 2
+DRONY_MAX = 6       # [zobrazit] drony_max: nejvýš tolik dronů, další jako „+N“
 FADE_STEP_S = 0.08  # přechod palety při změně nálady: 3 kroky po 80 ms (kapitola 5)
 FADE_STEPS = 3
 HIST_S = 15.0       # panel nálady: vzorek valence/aktivace každých 15 s …
@@ -151,6 +152,7 @@ class Familiar:
         z, k, p = cfg["zobrazit"], cfg["klid"], cfg["postavicka"]
         self.moods, self.topics = z["nalada"], z["temata"]
         self.emotes, self.drones = z["emoty"] and not quiet, z["drony"] and not quiet
+        self.drony_max = z.get("drony_max", DRONY_MAX)
         self.focus = cfg["soustredeni"]
         self.hats = cfg["temata"]["klobouky"]
         self.pop_s, self.pop_gap_s, self.pop_queue = k["emote_s"], k["rozestup_s"], k["fronta"]
@@ -374,6 +376,8 @@ class Familiar:
             i = self.skin.frame_at(self.anim, now - self.anim_since, self.skin.mood_tempo(mood))
         phase = int(now * 3) % 2
         drones = len(self.fsm.subagents) if self.drones else 0
+        if drones > self.drony_max:     # skin nakreslí nejvýš drony_max, zbytek jako „+N“
+            drones = (self.drony_max, drones)
         hat = (self.hats.get(topic) or None) if self.topics else None
         if self.doplnky[0] and (hat is None or self.klobouk_vzdy):
             hat = self.doplnky[0]

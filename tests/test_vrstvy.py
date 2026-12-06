@@ -374,7 +374,7 @@ def test_povolovani_s_falesnym_serverem(app):
 
 def test_bublina_ocasek_na_vsechny_strany(app):
     from familiar import bublina
-    b = bublina.Bublina(scale=2)
+    b = bublina.Bublina(scale=2, vzhled="pixel")       # pixelové kreslení: přesné rozměry po pixelech
     b.text("čte hub.py")
     w, hh = b.width(), b.height()
     b.set_ocas(None, bublina.VPRAVO)

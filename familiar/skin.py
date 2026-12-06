@@ -35,7 +35,9 @@ class SkinError(Exception):
 class Skin:
     """Rozhraní pro renderer a hub; vestavěný i balíčkový skin ho plní stejně.
 
-    look = (nálada, klobouk, emote, fáze emote, počet dronů, fáze dronů), jak ho skládá hub.
+    look = (nálada, klobouk, emote, fáze emote, počet dronů, fáze dronů), jak ho skládá hub;
+    počet dronů je číslo, nebo (nejvýš dronů, počet subagentů), když je subagentů víc než
+    zobrazit.drony_max (další se ukážou jako „+N“, viz sprites.drone_counts).
     """
     id = name = source = ""
     size = (W, H)
@@ -392,6 +394,7 @@ class PackageSkin(Skin):
             if k in layers:
                 sheets[k] = Sheet(self._file(layers[k], toml, f"layers.{k}"), lookup, k != "body", self.size)
         self._setup(cfg, sheets, toml)
+        self.drone_slots()      # místa dronů hned (jednotky až desítky ms), ne uprostřed snímku
 
     @classmethod
     def from_parts(cls, skin_id, cfg, palettes, sheets, source=USER, fallback=None, where="(editor)"):
@@ -439,6 +442,7 @@ class PackageSkin(Skin):
         self.drones = [drone.tags[t] for t in sorted((t for t in drone.tags if re.fullmatch(r"drone\d+", t)),
                                                      key=lambda t: int(t[5:]))] if drone else []
         self.drone_sheet = drone
+        self._slots = None          # místa pro drony včetně zrcadlových (drone_slots)
         if not self.body.tags:
             raise SkinError(f"{self.body.json}: žádné tagy; animace jsou tagy (exportuj s --list-tags)")
         oneshot = set(meta.get("oneshot", ()))
@@ -545,11 +549,143 @@ class PackageSkin(Skin):
             tag = f"{hat}@{anim}" if f"{hat}@{anim}" in self.acc.tags else hat
             self._paste(px, self.acc, tag, i, "head", f)
         self._paste(px, self.fx, anim, i)
-        for tag in self.drones[:drones]:
-            self._paste_frame(px, self.drone_sheet, tag.frames[drone_phase % len(tag.frames)])
+        if drones:
+            self._drones(px, drones, drone_phase)
         if pop:
             self._paste(px, self.emote, pop, pop_phase)
         return bytes(px), self.palettes.get(m.get("palette", "base"), self.palettes["base"])
+
+    def _drones(self, px, drones, phase):
+        """Drony skinu, další jako jejich kopie na zrcadlové straně plátna, „+N“ za nevešlé."""
+        limit, n = drones if isinstance(drones, tuple) else (drones, drones)
+        slots = self.drone_slots() if min(limit, n) > len(self.drones) else \
+            [(t, 0, 0, 0) for t in self.drones]
+        shown, extra = sprites.drone_counts(drones, len(slots))
+        w, glyph = self.size[0], ()
+        if extra:       # obrys „+N“, přes něj drony, nakonec číslice (viz sprites.plus_n)
+            tag, dx, dy, _ = slots[shown]
+            x0, y0, x1, y1 = _bbox(self.drone_sheet, tag.frames)
+            ink, dark = self._plus_colors(tag)
+            glyph, edge = sprites.plus_n(extra, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), self.size)
+            for x, y in edge:
+                px[y * w + x] = dark
+        for tag, dx, dy, off in slots[:shown]:
+            self._paste_frame(px, self.drone_sheet, tag.frames[(phase + off) % len(tag.frames)], dx, dy)
+        for x, y in glyph:
+            px[y * w + x] = ink
+
+    def drone_slots(self):
+        """[(tag, dx, dy, posun fáze)] míst pro drony: drony skinu (drone1, drone2, …) a za nimi
+        jejich kopie posunuté na zrcadlovou stranu plátna (sloupec dronů jako celek, nezrcadlený),
+        s opačnou fází, aby se nehýbaly souběžně. Kopie se smí posunout o pár px, aby nezakryla
+        postavičku víc než drony skinu; když místo není, chybí. Spočítá se jednou za skin
+        (PackageSkin ze souborů už při načtení)."""
+        if self._slots is None:
+            self._slots = [(t, 0, 0, 0) for t in self.drones]
+            if self.drones:
+                self._slots += self._mirror_slots()
+        return self._slots
+
+    def _mirror_slots(self):
+        w, h = self.size
+        occ = self._occupancy()
+        sheet = self.drone_sheet
+        pts = [[sheet.frames[f] for f in t.frames] for t in self.drones]
+
+        # průměrně kolik pixelů dronu leží na postavičce; výskyt na druhou, takže stálé části
+        # (tělo, větvička) vadí mnohem víc než občasné (mávnutí křídlem v jedné animaci)
+        def score(k, dx, dy):
+            tot = 0.0
+            for fr in pts[k]:
+                for x, y, _ in fr:
+                    x, y = x + dx, y + dy
+                    if not (0 <= x < w and 0 <= y < h):
+                        return None
+                    tot += occ[y * w + x] ** 2
+            return tot / len(pts[k])
+
+        bunky = {}      # (k, dx, dy, snímek) → pixely dronu (kandidáti se zkoušejí proti stejným)
+
+        def cells(k, dx, dy, off, p):
+            klic = (k, dx, dy, (p + off) % len(pts[k]))
+            if klic not in bunky:
+                bunky[klic] = {(x + dx, y + dy) for x, y, _ in pts[k][klic[3]]}
+            return bunky[klic]
+
+        boxes = [_bbox(sheet, t.frames) for t in self.drones]
+        col = (min(b[0] for b in boxes), max(b[2] for b in boxes))
+        mx = (w - 1 - col[1]) - col[0]          # posun sloupce k pravému okraji (stejný odstup)
+        if mx <= 0:
+            return []
+        size = sum(len(fr) for p in pts for fr in p) / sum(len(p) for p in pts)     # px na snímek dronu
+        limit = max(score(k, 0, 0) or 0.0 for k in range(len(self.drones))) + 0.1 * size
+        placed = [(k, 0, 0, 0) for k in range(len(self.drones))]
+        phases = range(max(len(p) for p in pts) * 2)
+        out = []
+        for k in range(len(self.drones)):
+            best = None
+            for ddy in range(-6, 7):
+                for ddx in range(-4, 1):
+                    dx, dy = mx + ddx, ddy
+                    if boxes[k][0] + dx <= col[1]:      # ne do levého sloupce
+                        continue
+                    s = score(k, dx, dy)
+                    if s is None or s > limit:
+                        continue
+                    cost = s + 0.15 * (abs(ddx) + abs(ddy))
+                    if best is not None and cost >= best[0]:
+                        continue
+                    if any(cells(k, dx, dy, 1, p) & cells(j, ox, oy, of, p)
+                           for j, ox, oy, of in placed for p in phases):
+                        continue
+                    best = (cost, dx, dy)
+            if best:
+                placed.append((k, best[1], best[2], 1))
+                out.append((self.drones[k], best[1], best[2], 1))
+        return out
+
+    def _occupancy(self):
+        """Pro každý pixel plátna, jak často ho zabírá postavička: průměr přes animace (podíl
+        snímků s tělem nebo efektem), reakce vlevo nahoře přidají 0,5. Počty snímků tagu se sčítají
+        po bajtech ve velkém celém čísle (maska 0/1 na bajt, bez přenosu do sousedního bajtu do
+        255 snímků), v Pythonu se pak prochází jen jednou za tag, ne za každý snímek."""
+        w, h = self.size
+        n = w * h
+        occ = [0.0] * n
+        tags = self.body.tags
+        maska = bytes([0]) + bytes([1]) * 255       # index barvy → 0/1
+        masky = {}
+        for name, t in tags.items():
+            fx = self.fx.tags.get(name) if self.fx else None
+            wt = 1.0 / (len(t.frames) * len(tags))
+            for zacatek in range(0, len(t.frames), 255):
+                soucet = 0
+                for i in range(zacatek, min(len(t.frames), zacatek + 255)):
+                    f = t.frames[i]
+                    if f not in masky:
+                        masky[f] = int.from_bytes(bytes(self.body.frames[f]).translate(maska), "little")
+                    m = masky[f]
+                    if fx:
+                        fm = bytearray(n)
+                        for x, y, v in self.fx.frames[fx.frames[i % len(fx.frames)]]:
+                            if v:
+                                fm[y * w + x] = 1
+                        m |= int.from_bytes(fm, "little")
+                    soucet += m
+                for k, c in enumerate(soucet.to_bytes(n, "little")):
+                    if c:
+                        occ[k] += c * wt
+        if self.emote:
+            for k in {y * w + x for fr in self.emote.frames for x, y, v in fr if v}:
+                occ[k] += 0.5
+        return occ
+
+    def _plus_colors(self, tag):
+        """(číslice, obrys) pro „+N“: nejsvětlejší barva dronu a nejtmavší barva palety."""
+        pal = self.palettes["base"]
+        used = {v for f in tag.frames for _, _, v in self.drone_sheet.frames[f] if v and v < len(pal)}
+        cand = range(1, len(pal))
+        return max(used or cand, key=lambda v: _luma(pal[v])), min(cand, key=lambda v: _luma(pal[v]))
 
     def _paste(self, px, sheet, tag, i, slot=None, f=0):
         """Snímek i tagu z překryvné vrstvy; se slotem posunutý tak, aby řez vrstvy padl na řez těla."""
@@ -582,6 +718,17 @@ class PackageSkin(Skin):
         for y in range(H):
             out[(oy + y) * w + ox:(oy + y) * w + ox + W] = px[y * W:(y + 1) * W]
         return bytes(out), colors
+
+
+def _bbox(sheet, frames):
+    """(x0, y0, x1, y1) pixelů překryvných snímků dohromady."""
+    pts = [(x, y) for f in frames for x, y, _ in sheet.frames[f]] or [(0, 0)]
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def _luma(c):
+    r, g, b = bytes.fromhex(c[1:])
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
 # --- hledání a načtení -----------------------------------------------------------

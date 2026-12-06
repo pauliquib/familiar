@@ -23,6 +23,8 @@ HIDDEN = -20000     # schování „mimo obrazovku“ (X11 backend okno místo t
 SLIVER = 4          # zbytek terminálu užší než tolik px = není vidět
 TEXT_CHAR = 7       # odhad šířky znaku titulku terminálu, px
 TEXT_PAD = 16       # odstup procházky od textu titulku, px
+IKONA_PAD = 40      # volné místo pro ikonu okna na straně bez postavičky, px (titulek)
+BAR_MIN = 8         # nižší titulková lišta = žádná (CSD, celá obrazovka), okno titulku se schová
 
 _INT = re.compile(r"\s*([+-]?\d+)")
 
@@ -62,13 +64,41 @@ def parse_bubble(w):
     return {"num": p[1], "left": p[2] == "vlevo"}
 
 
+def parse_titulek(w):
+    if w.get("resourceClass") != "familiar":
+        return None
+    p = str(w.get("caption", "")).split("|")
+    if p[0] != "familiar-titulek" or len(p) < 3:
+        return None
+    # dx = poloha okna od levého kraje rámečku (None = vycentrovat), tx/tw = kde v okně je text
+    def opt(i):
+        return _int(p[i]) if len(p) > i else None
+    dx, tx, tw = opt(4), opt(5), opt(6)
+    return {"term": _int(p[1]) or 0, "num": p[2], "width": max(0, opt(3) or 0),
+            "dx": dx, "tx": max(0, tx or 0), "tw": None if tw is None else max(0, tw)}
+
+
 def _id(w):
     return str(w.get("internalId"))
+
+
+def _num(v):
+    """Číslo jako String(number) v JS (celé bez desetinné tečky)."""
+    return str(int(v)) if float(v).is_integer() else repr(float(v))
 
 
 def intersects(a, b):
     return a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"] \
         and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"]
+
+
+def joined(g, t):
+    """Okno g přichycené k terminálu t: dotýká se hrany, dovnitř nezasahuje (jako perch.js joined)."""
+    outer = {"x": t["x"] - SLIVER, "y": t["y"] - SLIVER, "width": t["width"] + 2 * SLIVER,
+             "height": t["height"] + 2 * SLIVER}
+    inner = {"x": t["x"] + SLIVER, "y": t["y"] + SLIVER, "width": t["width"] - 2 * SLIVER,
+             "height": t["height"] - 2 * SLIVER}
+    return intersects(g, outer) and not intersects(g, inner)
 
 
 def subtract(r, g, out):
@@ -85,11 +115,23 @@ def subtract(r, g, out):
     out.extend(q for q in parts if q["width"] >= SLIVER and q["height"] >= SLIVER)
 
 
-def walk_limit(term, c, x, width, left):
-    """Jak daleko dovnitř titulku smí postavička na procházce (px od klidového místa x)."""
+def has_bar(term):
+    """Terminál má titulkovou lištu (jako perch.js hasBar)."""
+    return term["clientGeometry"]["y"] - term["frameGeometry"]["y"] >= BAR_MIN
+
+
+def walk_limit(term, c, x, width, left, bar=None, gap=0):
+    """Jak daleko dovnitř titulku smí postavička na procházce (px od klidového místa x);
+    bar = okno titulku terminálu {x, width} z minulého průchodu (bez x vycentrované na rámeček;
+    k němu nejblíž na gap), None nebo okno šířky ≤ 1 (nic nekreslí, je vidět původní text lišty)
+    = odhad podle textu."""
     n = len(str(term.get("caption") or ""))
     tw = min(c["width"], n * TEXT_CHAR + 2 * TEXT_PAD) if n else 0
     mid = c["x"] + c["width"] / 2
+    if bar is not None and bar["width"] > 1:
+        f = term["frameGeometry"]
+        n, tw = 1, bar["width"] + 2 * (gap or 0)
+        mid = bar["x"] + bar["width"] / 2 if "x" in bar else f["x"] + f["width"] / 2
     if left:
         lim = ((mid - tw / 2) if n else c["x"] + c["width"]) - (x + width)
     else:
@@ -97,16 +139,23 @@ def walk_limit(term, c, x, width, left):
     return max(0, math.floor(lim))
 
 
+def _js_round(v):
+    """Math.round z JS (polovina nahoru, i u záporných)."""
+    return math.floor(v + 0.5)
+
+
 class Plocha:
     """Plocha pro jeden průchod (jako workspace v KWinu): okna v pořadí seznamu, pořadí
     vrstvení zdola nahoru, aktuální plocha a aktivita, pracovní oblast (oblast(okno) nebo
     oblast(None) = obrazovka s myší). Výchozí metody mění slovníky na místě jako KWin."""
 
-    def __init__(self, okna, poradi=None, plocha=None, aktivita=None, oblast=None):
+    def __init__(self, okna, poradi=None, plocha=None, aktivita=None, oblast=None, aktivni=None):
         self.okna = okna
         self.poradi = okna if poradi is None else poradi
         self.plocha, self.aktivita = plocha, aktivita
         self._oblast = oblast
+        self.aktivni = aktivni      # aktivní okno (slovník) nebo None
+        self.zvednute = []          # okna zvednutá nad okno titulku (zvedni)
 
     def oblast(self, w):
         return self._oblast(w) if callable(self._oblast) else self._oblast
@@ -119,6 +168,10 @@ class Plocha:
 
     def vsude(self, w):
         w["onAllDesktops"] = True
+
+    def zvedni(self, w):
+        """Okno navrch (jako workspace.raiseWindow); výchozí jen zaznamená."""
+        self.zvednute.append(w)
 
     def aktivuj(self, term):
         """Klik na postavičku: odminimalizovat, přepnout plochu, aktivovat (jako perch.js)."""
@@ -148,6 +201,7 @@ class Rozmisteni:
     def __init__(self, hlas=None):
         self.hlas = hlas
         self.clicks, self.reported, self.placed = {}, {}, {}
+        self.bar_span = {}      # pid terminálu → {x, width} okna titulku z minulého průchodu
 
     def report(self, what, num, value):
         key, value = f"{what}|{num}", str(value)
@@ -169,6 +223,8 @@ class Rozmisteni:
                 above = True
                 continue
             if not above or w.get("resourceClass") == "familiar" or not w.get("normalWindow") or not ws.shown(w):
+                continue
+            if joined(w["frameGeometry"], term["frameGeometry"]):
                 continue
             if intersects(w["frameGeometry"], rect):
                 return True
@@ -193,7 +249,7 @@ class Rozmisteni:
         return not left
 
     def _occluded(self, ws, term, rect):
-        """Části rect zakryté okny nad terminálem pro zprávu „orez“ (jako perch.js occluded)."""
+        """Části rect zakryté okny nad terminálem (bez přichycených) pro zprávu „orez“ (jako perch.js occluded)."""
         out, above = [], False
         for w in ws.poradi:
             if _id(w) == _id(term):
@@ -203,7 +259,7 @@ class Rozmisteni:
                     or w.get("hidden") is True or w.get("deleted") is True or not ws.shown(w):
                 continue
             g = w["frameGeometry"]
-            if not intersects(g, rect):
+            if not intersects(g, rect) or joined(g, term["frameGeometry"]):
                 continue
             x, y = math.floor(max(g["x"], rect["x"]) - rect["x"]), math.floor(max(g["y"], rect["y"]) - rect["y"])
             r = math.ceil(min(g["x"] + g["width"], rect["x"] + rect["width"]) - rect["x"])
@@ -219,6 +275,15 @@ class Rozmisteni:
     def layout(self, ws):
         self.placed = {}
         per_term, rows, keys, hid = {}, {}, [], {}
+        bars, bar_of, rest = [], {}, {}     # okna titulku, pid terminálu → okno titulku {x, width}, klidové polohy
+        for w in ws.okna:
+            ti = parse_titulek(w)
+            if ti:
+                bars.append((w, ti))
+                bar_of.setdefault(ti["term"], self.bar_span.get(ti["term"])
+                                  or {"width": ti["tw"] if ti["tw"] is not None
+                                      else ti["width"] or w["frameGeometry"]["width"]})
+        self.bar_span = {}
         for f in ws.okna:
             info = parse(f)
             if not info:
@@ -242,12 +307,15 @@ class Rozmisteni:
                 c = term["clientGeometry"]
                 x = c["x"] + info["offset"] + k * (g["width"] + info["gap"]) if info["left"] \
                     else c["x"] + c["width"] - info["offset"] - (k + 1) * (g["width"] + info["gap"])
-                lim = walk_limit(term, c, x, g["width"], info["left"])
+                lim = walk_limit(term, c, x, g["width"], info["left"],
+                                 bar_of.get(info["term"]) if has_bar(term) else None, info["gap"])
                 self.report("meze", info["num"], lim)
+                x0 = x
                 x += (1 if info["left"] else -1) * min(info["walk"], lim)
                 y = max(area["y"], c["y"] - g["height"] + 2)
                 rect = {"x": x, "y": y, "width": g["width"], "height": g["height"]}
                 if info["cover"] == "navrchu" or not self._covered(ws, term, rect):
+                    rest.setdefault(_id(term), []).append({"x": x0, "width": g["width"], "info": info})
                     self.report("orez", info["num"],
                                 self._occluded(ws, term, rect) if info["cover"] == "navrchu" else "")
                     ws.vsude(f)
@@ -272,6 +340,65 @@ class Rozmisteni:
             bi = parse_bubble(w)
             if bi:
                 self._bubble(ws, w, bi)
+        for w, ti in bars:
+            self._title_bar(ws, w, ti, rest, hid)
+        if bars:
+            self._lower_bars(ws)
+
+    def _title_bar(self, ws, w, ti, rest, hid):
+        """Okno titulku na liště terminálu, hlášení lišty a ořezu; jinak schovat (jako perch.js titleBar)."""
+        term = self._terminal(ws, ti["term"])
+        caption = str(term.get("caption") or "") if term is not None else ""
+        if term is not None and ws.shown(term) and has_bar(term):
+            if _id(term) not in hid:
+                hid[_id(term)] = self._buried(ws, term)
+            if not hid[_id(term)]:
+                f, g = term["frameGeometry"], w["frameGeometry"]
+                h, mid = term["clientGeometry"]["y"] - f["y"], f["x"] + f["width"] / 2
+                rs = rest.get(_id(term), [])
+                # Odsazení (tlačítka okna) jen na straně postavičky; na druhé straně (jen ikona
+                # okna) stačí mnohem méně, ať titulku zbyde víc místa (hlavně úzká dlaždice).
+                off = rs[0]["info"]["offset"] if rs else RIGHT
+                pet_left = rs[0]["info"]["left"] if rs else False
+                lo = f["x"] + (off if pet_left else IKONA_PAD)
+                hi = f["x"] + f["width"] - (IKONA_PAD if pet_left else off)
+                for r in rs:
+                    if r["info"]["left"]:
+                        lo = max(lo, r["x"] + r["width"] + r["info"]["gap"])
+                    else:
+                        hi = min(hi, r["x"] - r["info"]["gap"])
+                free = max(0, math.floor(hi - lo))
+                aktivni = ws.aktivni is not None and _id(ws.aktivni) == _id(term)
+                # od = začátek volného místa, k1–k2 = kde může být text lišty (mezi ikonou a tlačítky)
+                k1 = off if pet_left else IKONA_PAD
+                k2 = f["width"] - (IKONA_PAD if pet_left else off)
+                self.report("lista", ti["num"], ",".join(_num(v) for v in (f["x"], f["y"], f["width"], h, free,
+                                                                           1 if aktivni else 0,
+                                                                           math.floor(lo - f["x"]), k1, k2))
+                            + "|" + caption)
+                bw = ti["width"] or g["width"]
+                if ti["dx"] is not None:        # polohu spočítal daemon z hlášení lišty
+                    x = _js_round(f["x"] + ti["dx"])
+                    span = {"x": x + ti["tx"], "width": bw if ti["tw"] is None else ti["tw"]}
+                else:
+                    x = _js_round(max(lo, min(mid - bw / 2, hi - bw)))     # na střed, jinak do volného místa
+                    span = {"x": x, "width": bw}
+                rect = {"x": x, "y": f["y"] + (h - g["height"]) / 2, "width": bw, "height": g["height"]}
+                self.bar_span.setdefault(ti["term"], span)
+                self.report("orez", ti["num"], self._occluded(ws, term, rect))
+                ws.vsude(w)
+                ws.presun(w, rect["x"], rect["y"])
+                return
+        self.report("lista", ti["num"], "0,0,0,0,0,0|" + caption)
+        self.report("orez", ti["num"], "")
+        ws.presun(w, HIDDEN, HIDDEN)
+
+    def _lower_bars(self, ws):
+        """Postavičky a bubliny pod oknem titulku zvednout (jako perch.js lowerBars)."""
+        top = max((i for i, w in enumerate(ws.poradi) if parse_titulek(w)), default=-1)
+        for w in list(ws.poradi[:top]):
+            if parse(w) or parse_bubble(w):
+                ws.zvedni(w)
 
     def _bubble(self, ws, w, bi):
         at = self.placed.get(bi["num"])

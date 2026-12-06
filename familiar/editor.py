@@ -700,7 +700,9 @@ class EditorSkinu(QWidget):
         self.n_klobouk = QComboBox()
         self.n_reakce = QComboBox()
         self.n_drony = QSpinBox()
-        self.n_drony.setRange(0, 3)
+        self.n_drony.setRange(0, 12)
+        self.n_drony.setToolTip("počet subagentů; nad drony skinu se kreslí jejich kopie na druhé "
+                                "straně, co se nevejde, ukáže „+N“")
         for w in (self.n_anim, self.n_nalada, self.n_klobouk, self.n_reakce):
             w.currentIndexChanged.connect(lambda _: self._plnim or self._aktualizuj_nahled())
         self.n_drony.valueChanged.connect(lambda _: self._aktualizuj_nahled())

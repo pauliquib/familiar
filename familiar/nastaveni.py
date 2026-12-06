@@ -32,7 +32,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QRadioButton, QScrollArea,
+                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
                                QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from familiar import config, paths, skin, sprites
@@ -54,6 +54,7 @@ class Polozka:
     jednotka: str = ""          # přípona čísla; jinak podle _s / _ms
     procenta: bool = False      # násobek (2.505) ukázat jako procenta po desetinách (250,5 %)
     napoveda: str = ""          # jinak config.COMMENTS[klic]
+    prepinace: bool = False     # seznam z config.LIST_ENUMS jako zaškrtávátka (u zvuků s tlačítkem ▶)
 
 
 def _skiny():
@@ -116,6 +117,7 @@ POLOZKY = [
     Polozka("zobrazit.temata", "Témata (klobouk)", "Zobrazit", J),
     Polozka("zobrazit.emoty", "Emoty nad hlavou", "Zobrazit", J),
     Polozka("zobrazit.drony", "Drony za subagenty", "Zobrazit", J),
+    Polozka("zobrazit.drony_max", "Nejvýš dronů (další jako +N)", "Zobrazit", J),
 
     Polozka("klid.emote_s", "Jak dlouho visí emote", "Klid"),
     Polozka("klid.rozestup_s", "Rozestup emotů", "Klid"),
@@ -164,8 +166,8 @@ POLOZKY = [
 # upozornění, statistiky, úrovně a úspěchy, další agenti (vlna 2, M15)
 _UPO, _STA, _AGE = "Upozornění", "Statistiky", "Agenti"
 ZALOZKY.update({
-    _UPO: "Notifikace na ploše a zvuky, když agent skončí, čeká na tebe nebo selže, a ty nejsi "
-          "v jeho terminálu. Nikdy neukazují text promptu.",
+    _UPO: "Notifikace na ploše a zvuky, když agent skončí (i když doběhne úplně všechno a čeká na tebe), "
+          "čeká na tvou odpověď nebo selže, a ty nejsi v jeho terminálu. Nikdy neukazují text promptu.",
     _STA: "Denní statistiky, úrovně a úspěchy. Ukládají se jen čísla a názvy nástrojů "
           "(~/.local/state/familiar/).",
     _AGE: "Postavičky pro další agenty. Hooky instaluje `familiar install --agents`.",
@@ -173,13 +175,14 @@ ZALOZKY.update({
 POLOZKY += [
     Polozka("upozorneni.notifikace", "Notifikace na ploše", _UPO, J),
     Polozka("upozorneni.zvuky", "Zvuky", _UPO, J),
-    Polozka("upozorneni.sada", "Sada zvuků", _UPO, J, volby=[("jemne", "jemné"), ("pipani", "pípání")]),
+    Polozka("upozorneni.sada", "Sada zvuků", _UPO, J, volby=[("jemne", "jemné"), ("pipani", "pípání"),
+                                                             ("priroda", "příroda")]),
     Polozka("upozorneni.hlasitost", "Hlasitost", _UPO, J, jednotka=" %"),
     Polozka("upozorneni.nocni_klid", "Noční klid (HH:MM-HH:MM)", _UPO, J),
-    Polozka("upozorneni.druhy", "Na co upozorňovat (druh na řádek)", _UPO),
+    Polozka("upozorneni.druhy", "Na co upozorňovat", _UPO, prepinace=True),
     Polozka("upozorneni.jen_neaktivni", "Jen když terminál není aktivní", _UPO),
     Polozka("upozorneni.cekani_po_s", "Čekání upozornit po", _UPO),
-    Polozka("upozorneni.kolo_nad_s", "Dokončení jen u kola delšího než", _UPO),
+    Polozka("upozorneni.kolo_nad_s", "Hotovo (s úlohami na pozadí) jen u kola delšího než", _UPO),
     Polozka("upozorneni.v_tichu", "V tichu a nočním klidu", _UPO, volby=[
         ("nic", "nic"), ("nalehave", "jen čekání na mě, bez zvuku"), ("bez_zvuku", "všechno, bez zvuku")]),
     Polozka("upozorneni.rozestup_s", "Rozestup stejného upozornění", _UPO),
@@ -256,6 +259,60 @@ POLOZKY += [
     Polozka("mys.hlazeni", "Hlazení (srdíčko)", _POH, skupina="Myš"),
     Polozka("mys.najeti", "Najetí myší (zbystří)", _POH, skupina="Myš"),
 ]
+
+
+def _styly_titulku():
+    from familiar import titulek
+    try:
+        return [(sid, f"{s['nazev']} ({sid})") for sid, s in titulek.styly().items()]
+    except Exception:
+        return [(sid, f"{s['nazev']} ({sid})") for sid, s in titulek.PREDVOLBY.items()]
+
+
+# titulek okna terminálu (familiar/titulek.py, docs/titulky.md); styly edituje `familiar titulky`
+_TIT = "Titulek okna"
+POLOZKY += [
+    Polozka("titulek.zapnuto", "Stylizovaný titulek okna", "Zobrazit", J, skupina=_TIT),
+    Polozka("titulek.styl", "Styl titulku", "Zobrazit", J, skupina=_TIT, volby=_styly_titulku),
+    Polozka("titulek.sablona", "Text (šablona)", "Zobrazit", J, skupina=_TIT),
+    Polozka("titulek.repo_jmeno", "Jméno repozitáře", "Zobrazit", skupina=_TIT, volby=[
+        ("slozka", "podle složky"), ("remote", "z URL origin")]),
+    Polozka("titulek.prepsat", "Zapsat i do skutečného titulku", "Zobrazit", skupina=_TIT),
+    Polozka("titulek.animace", "Animovat", "Zobrazit", skupina=_TIT),
+    Polozka("titulek.snimek_ms", "Perioda animace", "Zobrazit", skupina=_TIT),
+    Polozka("titulek.max_sirka", "Nejvýš šířky lišty", "Zobrazit", skupina=_TIT, procenta=True),
+]
+
+# vzhled postavičky (config.VZHLED, familiar/vzhled.py): styl a škálování i v jednoduchém režimu
+_VZH = "Vzhled"
+POLOZKY += [
+    Polozka("vzhled.styl", "Styl bubliny, měřiče a +N", "Zobrazit", J, skupina=_VZH, volby=[
+        ("moderni", "moderní – zaoblené, vyhlazené"), ("pixel", "pixel – jako dřív")]),
+    Polozka("vzhled.skalovani", "Škálování postavičky", "Zobrazit", J, skupina=_VZH, volby=[
+        ("ostre", "ostré – vyhlazené hrany"), ("pixel", "pixelové – nejbližší soused")]),
+    Polozka("vzhled.stin", "Stín pod postavičkou", "Zobrazit", skupina=_VZH),
+    Polozka("vzhled.prechody", "Plynulé příchody a odchody", "Zobrazit", skupina=_VZH),
+]
+
+# zvukový přehled (config.ZVUKY, familiar/zvuky_prehled.py, docs/zvuky.md): na záložce Upozornění,
+# sada a hlavní hlasitost jsou společné; ▶ u druhu zvuk přehraje (zkouška, bez pravidel)
+_ZVP = "Zvukový přehled"
+POLOZKY += [
+    Polozka("zvuky.profil", "Zvuky", _UPO, J, skupina=_ZVP, volby=[
+        ("ticho", "ticho – žádné zvuky"), ("dulezite", "důležité – upozornění a připomínky čekání"),
+        ("prehled", "přehled – navíc průběh práce (nástroje, testy, git, subagenti …)"),
+        ("vse", "vše – navíc tichý tep během dlouhé práce")]),
+    Polozka("zvuky.hlasitost_prubehu", "Hlasitost průběhu (z hlavní)", _UPO, J, skupina=_ZVP, jednotka=" %"),
+    Polozka("zvuky.hlas_okna", "Každé okno vlastním hlasem (výška, stereo)", _UPO, J, skupina=_ZVP),
+    Polozka("zvuky.i_aktivni", "Průběh i z aktivního okna", _UPO, skupina=_ZVP),
+    Polozka("zvuky.druhy", "Které zvuky přehledu", _UPO, skupina=_ZVP, prepinace=True),
+    Polozka("zvuky.hustota", "Nejvýš zvuků za 10 s", _UPO, skupina=_ZVP),
+    Polozka("zvuky.klid_nastroju_s", "Zvuk nástroje nejvýš jednou za", _UPO, skupina=_ZVP),
+    Polozka("zvuky.pripominka_s", "Připomenout čekání po", _UPO, skupina=_ZVP),
+    Polozka("zvuky.pripominka_max", "Nejvýš připomínek", _UPO, skupina=_ZVP),
+    Polozka("zvuky.tep_s", "Tep dlouhé práce jednou za", _UPO, skupina=_ZVP),
+    Polozka("zvuky.vlastni.*", zalozka=_UPO, skupina="Vlastní zvuky přehledu (cesta k WAV, prázdné = ze sady)"),
+]
 SUFFIX = {"_s": " s", "_ms": " ms"}
 
 
@@ -320,6 +377,7 @@ class Nastaveni(QDialog):
 
         self.tabs = QTabWidget()
         self._build()
+        self._tlacitko_titulku()
         self._editor(skin_id)
         for f in self.fields.values():
             f.put(_get(self.data, f.path))
@@ -497,6 +555,25 @@ class Nastaveni(QDialog):
         lay.addWidget(box)
         return box, form
 
+    def _tlacitko_titulku(self):
+        """Tlačítko „Editor titulků…“ v rámečku Titulek okna (familiar/titulek_editor.py, je-li)."""
+        from familiar import nabidka
+        f = self.fields.get("titulek.zapnuto")
+        if f is None or f.box is None:
+            return
+        b = self.editor_titulku = QPushButton("Editor titulků…")
+        b.setToolTip("styly titulku okna s živým náhledem (familiar titulky)")
+        b.setEnabled(nabidka.editor_titulku_je())
+        b.clicked.connect(self.otevri_editor_titulku)
+        f.form.addRow(b)
+
+    def otevri_editor_titulku(self):
+        """Editor stylů nad dialogem; u modálního dialogu (familiar nastaveni) jako jeho dítě, jinak
+        by modalita blokovala vstup, u nemodálního (z daemonu) samostatně, ať přežije zavření dialogu."""
+        from familiar import titulek_editor
+        styl = self.fields["titulek.styl"].get() if "titulek.styl" in self.fields else None
+        return titulek_editor.otevri(self if self.isModal() else None, styl=styl or None)
+
     def _row(self, form, path, p, box, tab):
         default = _get(self.defaults, path) if _ma(self.defaults, path) else None
         field = self._field(path, p, default, _get(self.data, path))
@@ -516,6 +593,8 @@ class Nastaveni(QDialog):
 
     def _field(self, path, p, default, current):
         kind = current
+        if p.prepinace and path in config.LIST_ENUMS:
+            return self._prepinace(path, default)
         volby = p.volby() if callable(p.volby) else p.volby
         if volby is None and path in config.ENUMS:
             volby = [(v, v) for v in config.ENUMS[path]]
@@ -553,6 +632,63 @@ class Nastaveni(QDialog):
         return Pole(path, default, w,
                     lambda: [x.strip() for x in w.toPlainText().splitlines() if x.strip()],
                     lambda v: w.setPlainText("\n".join(v)))
+
+    def _prepinace(self, path, default):
+        """Seznam z výčtu jako zaškrtávátka; u druhů zvuků s tlačítkem ▶ (přehraje zvuk ze sady)."""
+        from familiar import zvuky_prehled
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        checks = {}
+        for druh in config.LIST_ENUMS[path]:
+            row = QHBoxLayout()
+            co, jak = zvuky_prehled.POPIS.get(druh, (druh, ""))
+            c = checks[druh] = QCheckBox(f"{co} ({druh})")
+            c.setToolTip(f"{druh}: {co}" + (f" – zní jako {jak}" if jak else ""))
+            row.addWidget(c, 1)
+            b = QPushButton("▶")
+            b.setToolTip("Přehrát" + (f": {jak}" if jak else ""))
+            b.setFixedWidth(b.fontMetrics().horizontalAdvance("▶") + 24)
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b.clicked.connect(lambda _=False, d=druh: self.prehraj(d))
+            row.addWidget(b)
+            lay.addLayout(row)
+        box.tlacitka = checks
+
+        def put(v):
+            for d, c in checks.items():
+                c.setChecked(d in v)
+        return Pole(path, default, box, lambda: [d for d, c in checks.items() if c.isChecked()], put)
+
+    def _hodnota(self, path, default=None):
+        f = self.fields.get(path)
+        return f.get() if f is not None else (_get(self.data, path) if _ma(self.data, path) else default)
+
+    def prehraj(self, druh):
+        """Zkouška zvuku druhu podle hodnot v dialogu (sada, hlasitost, vlastní zvuk), i neuložených.
+        True = hraje (nebo aspoň přehrávač zvuk přijal)."""
+        import copy
+        from familiar import zvuky_prehled
+        cfg = copy.deepcopy(self.data)
+        for path in ("upozorneni.sada", "upozorneni.hlasitost", "zvuky.hlasitost_prubehu"):
+            *sekce, klic = path.split(".")
+            cfg[sekce[0]][klic] = self._hodnota(path)
+        cfg["upozorneni"]["zvuky"] = True
+        for sek in ("upozorneni", "zvuky"):
+            for d in list(cfg[sek].get("vlastni", {})):
+                cfg[sek]["vlastni"][d] = self._hodnota(f"{sek}.vlastni.{d}", "")
+        if druh in config.DRUHY_UPOZORNENI:
+            vlastni = os.path.expanduser((cfg["upozorneni"]["vlastni"].get(druh) or "").strip())
+            if vlastni and os.path.isfile(vlastni):
+                return bool(self.prehravac().prehraj(vlastni, cfg["upozorneni"]["hlasitost"]))
+        return zvuky_prehled.ZvukovyPrehled(cfg, self.prehravac()).zahraj(druh)
+
+    def prehravac(self):
+        if getattr(self, "_prehravac", None) is None:
+            from familiar import upozorneni
+            self._prehravac = upozorneni.Prehravac(self)
+        return self._prehravac
 
     def _combo(self, path, default, current, items):
         w = QComboBox()

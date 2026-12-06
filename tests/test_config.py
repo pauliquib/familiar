@@ -49,7 +49,7 @@ def test_missing_file_gives_defaults(home):
     assert cfg.path == str(home / ".config" / "familiar" / "config.toml")
 
 
-def test_defaults_mirror_module_constants():
+def test_defaults_mirror_module_constants(home):
     d = config.defaults()
     assert d["nalada"]["tau_valence_s"] == 300.0 and d["nalada"]["impulsy"]["dekovani"] == [0.35, 0.05]
     assert d["temata"]["klobouky"]["kod"] == "headphones" and d["klid"]["rozestup_s"] == 2.5
@@ -453,3 +453,64 @@ def test_rezim_dialogu_nastaveni(home):
     assert cfg["nastaveni"] == "jednoduche"
     assert len(cfg.errors) == 1 and "nastaveni" in cfg.errors[0] and "jednoduche, pokrocile" in cfg.errors[0]
     assert '\nnastaveni = "jednoduche" # dialog nastavení' in config.render(config.defaults())
+
+
+def drones_hub(n, cfg_text=""):
+    """Familiar s n běžícími subagenty, drony místo pomocníků."""
+    cfg = cfg_with(cfg_text + "[pomocnici]\nzapnuto = false\n").data
+    hub = Hub(reap=False, bind=False, cfg=cfg)
+    hub.receive(msg(0, "UserPromptSubmit", prompt="spusť agenty"))
+    for k in range(n):
+        hub.receive(msg(0.1, "SubagentStart", agent_id=f"a{k}", agent_type="Explore"))
+    (fam,) = hub.tick(0.1)
+    return hub, fam
+
+
+def test_drony_max_vychozi_rozsah_a_cesta_do_vzhledu(home):
+    assert config.defaults()["zobrazit"]["drony_max"] == 6
+    assert "\ndrony_max = 6 # nejvýš tolik dronů" in config.render(config.defaults())
+    assert cfg_with("[zobrazit]\ndrony_max = 12\n")["zobrazit"]["drony_max"] == 12
+    for bad in ("0", "13", "2.5", '"hodne"'):
+        write(f"[zobrazit]\ndrony_max = {bad}\n")
+        cfg = config.load()
+        assert cfg["zobrazit"]["drony_max"] == 6
+        assert len(cfg.errors) == 1 and "zobrazit.drony_max" in cfg.errors[0], bad
+    assert drones_hub(4)[1].update(0.2)[2][4] == 4              # do drony_max číslo jako dřív
+    assert drones_hub(6)[1].update(0.2)[2][4] == 6
+    assert drones_hub(9)[1].update(0.2)[2][4] == (6, 9)         # nad: (nejvýš, počet) → „+N“
+    assert drones_hub(9, "[zobrazit]\ndrony_max = 12\n")[1].update(0.2)[2][4] == 9
+    hub, fam = drones_hub(5)
+    hub.configure(cfg_with("[pomocnici]\nzapnuto = false\n[zobrazit]\ndrony_max = 2\n").data)
+    assert fam.update(0.2)[2][4] == (2, 5)
+    assert drones_hub(9, "tichy = true\n")[1].update(0.2)[2][4] == 0
+
+
+@pytest.mark.parametrize("kwinrc,breezerc,ocekavane", [
+    (None, None, 120),                                                           # bez KDE
+    ("[org.kde.kdecoration2]\nBorderSizeAuto=true\n", None, 84),                 # výchozí HIAX = 3 tlačítka
+    ("[org.kde.kdecoration2]\nButtonsOnRight=IAX\n", "[Windeco]\nButtonSize=ButtonLarge\n", 102),
+    ("[org.kde.kdecoration2]\nButtonsOnRight=X\n", None, 36),
+    ("[org.kde.kdecoration2]\nButtonsOnRight=_FIAX\n", None, 120),
+    ("[Jinde]\nButtonsOnRight=X\n", None, 84),                                   # klíč v jiné sekci se nepočítá
+])
+def test_odsazeni_z_tlacitek_kwinu(home, kwinrc, breezerc, ocekavane):
+    cfgdir = home / ".config"
+    cfgdir.mkdir(exist_ok=True)
+    for jmeno, obsah in (("kwinrc", kwinrc), ("breezerc", breezerc)):
+        if obsah is not None:
+            (cfgdir / jmeno).write_text(obsah, encoding="utf-8")
+    assert config.odsazeni_tlacitek() == ocekavane
+    assert config.defaults()["okno"]["odsazeni"] == ocekavane
+
+
+def test_vzhled_vychozi_a_validace(home):
+    assert config.defaults()["vzhled"] == {"styl": "moderni", "skalovani": "ostre", "stin": True, "prechody": True}
+    assert cfg_with('[vzhled]\nstyl = "pixel"\nskalovani = "pixel"\nstin = false\nprechody = false\n')["vzhled"] == {
+        "styl": "pixel", "skalovani": "pixel", "stin": False, "prechody": False}
+    write('[vzhled]\nstyl = "neon"\nstin = "ano"\nskalovani = "ostre"\n')
+    cfg = config.load()
+    assert cfg["vzhled"] == {"styl": "moderni", "skalovani": "ostre", "stin": True, "prechody": True}
+    bad = " ".join(cfg.errors)
+    assert "vzhled.styl" in bad and "moderni, pixel" in bad and "vzhled.stin" in bad
+    text = config.render(config.defaults())
+    assert "\n[vzhled]\n" in text and 'styl = "moderni"' in text and "stin = true" in text and "prechody = true" in text

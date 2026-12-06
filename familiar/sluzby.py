@@ -17,6 +17,12 @@
 # Klik na notifikaci (signál prepnout) aktivuje okno terminálu přes backend (KDE: dočasný
 # KWin skript, X11: _NET_ACTIVE_WINDOW, GNOME: rozšíření).
 #
+# Zvukový přehled (familiar/zvuky_prehled.py, [zvuky]): dostává tytéž události (průběhové zvuky,
+# připomínky čekání), časovač mu předává stav postaviček (tep, kontext nad prahem) a zvuky
+# upozornění hrají přes něj (hlas okna). Poloha okna terminálu pro stereo: lišta terminálu
+# od perch.js (okno titulku, PerchZpravy.lista), na X11 okno postavičky; jinak neznámá
+# (hlas okna pak podle pořadí).
+#
 # Úspěchy a nová úroveň: notifikace (Upozorneni.oznam) a oznámení u postavičky přes
 # Hub.oznam(klíč, text, sekund) – bublina u postavičky; nová úroveň navíc Hub.oslav (animace success).
 # Odemčené doplňky podle [postup] (doplnek_klobouk, emoty_v_klidu) předává časovač hubu
@@ -27,9 +33,9 @@ import logging, math, time
 from PySide6.QtCore import ClassInfo, QObject, QTimer, Slot
 from PySide6.QtDBus import QDBusConnection
 
-from familiar import kwin, okna, sprites, stats
+from familiar import kwin, okna, sprites, stats, zvuky_prehled
 from familiar import upozorneni as upoz
-from familiar.fsm import GONE
+from familiar.fsm import GONE, LISTENING, THINKING, WORKING
 from familiar.hub import find_terminal
 
 TICK_MS = 1000
@@ -115,6 +121,10 @@ class Sluzby(QObject):
         self.okna = getattr(views, "okna", None) or okna.backend(self.cfg["okno"]["backend"])
         self.upoz = upozorneni if upozorneni is not None else upoz.Upozorneni(self.cfg, self)
         self.upoz.prepnout.connect(self.prepni)
+        self.zvuky_prehled = zvuky_prehled.ZvukovyPrehled(self.cfg, getattr(self.upoz, "prehravac", None),
+                                                           predpriprava=upozorneni is None)
+        if hasattr(self.upoz, "prehraj_zvuk"):
+            self.upoz.prehraj_zvuk = self.zvuky_prehled.dulezity
         self.stats, self.postup = statistiky, postup
         self._s_zap = self._p_zap = False
         if okno is None:
@@ -138,6 +148,7 @@ class Sluzby(QObject):
         """Nový config za běhu (celý efektivní, jako Hub.configure)."""
         self.cfg = cfg
         self.upoz.nastav(cfg)
+        self.zvuky_prehled.nastav(cfg)
         s, p = cfg["statistiky"], cfg["postup"]
         if s["zapnuto"] and self.stats is None:
             from familiar.stats import Statistiky
@@ -176,17 +187,56 @@ class Sluzby(QObject):
         druh = upoz.druh_udalosti(ev)
         if druh is not None:
             trvani = ev["ts"] - fam.kolo_od
-            nastroj = (ev.get("data") or {}).get("tool") or fam.tool
+            data = ev.get("data") or {}
+            nastroj = data.get("tool") or fam.tool
             if druh in upoz.CEKANI:
                 self.ceka_na[fam.key] = nastroj
             self.upoz.udalost(fam.key, druh, {
                 "jmeno": fam.name, "pid": fam.pid or 0, "aktivni": lambda: self.aktivni(fam),
-                "trvani_s": trvani if math.isfinite(trvani) and trvani >= 0 else None, "nastroj": nastroj})
+                "trvani_s": trvani if math.isfinite(trvani) and trvani >= 0 else None, "nastroj": nastroj,
+                "pozadi": data.get("background")})
+        try:
+            self.zvuky_prehled.udalost(fam.key, ev, {"aktivni": lambda: self.aktivni(fam), "cwd": fam.cwd,
+                                               "pozice": lambda: self.pozice(fam),
+                                               "subagentu": len(fam.fsm.subagents)})
+        except Exception:
+            lg.exception("zvukový přehled selhal u %s", ev["kind"])
 
     def odpovezeno(self, klic):
         """Uživatel odpověděl (v terminálu nebo v bublině): pryč s upozorněním té postavičky."""
         self.ceka_na.pop(klic, None)
         self.upoz.zrus(klic)
+        self.zvuky_prehled.odpovezeno(klic)
+
+    def pozice(self, fam):
+        """Vodorovná poloha středu okna terminálu na ploše: 0 (vlevo) … 1 (vpravo), None = neznámá.
+        Lišta terminálu od perch.js (okno titulku, jen se zapnutým [titulek]), na X11 okno postavičky."""
+        try:
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication.instance()
+            scr = app.primaryScreen() if app is not None else None
+            if scr is None:
+                return None
+            plocha = scr.virtualGeometry()
+            if plocha.width() <= 0:
+                return None
+            view = getattr(self.views, "view", None)
+            x = None
+            okno = (getattr(getattr(view, "titulky", None), "okna", None) or {}).get(fam.term) if fam.term else None
+            zpravy = getattr(self.views, "zpravy", None)
+            lista = zpravy.listy.get(str(okno.cislo)) if okno is not None and zpravy is not None else None
+            if lista and lista.get("sirka") and not lista.get("skryto"):
+                x = lista["x"] + lista["sirka"] / 2
+            elif QGuiApplication.platformName() == "xcb":
+                w = (getattr(view, "windows", None) or {}).get(fam.key)
+                if w is not None and w.isVisible():
+                    x = w.geometry().center().x()
+            if x is None:
+                return None
+            return max(0.0, min(1.0, (x - plocha.x()) / plocha.width()))
+        except Exception:
+            lg.debug("poloha okna terminálu nejde zjistit", exc_info=True)
+            return None
 
     def _oznam_postup(self, fam, nove, pred):
         texty = [f"Nový úspěch: {u['nazev']}" for u in nove]
@@ -258,10 +308,23 @@ class Sluzby(QObject):
                 self._ikona_skin = self.hub.skin
                 self.upoz.ikona = upoz.ulozit_ikonu(self.hub.skin)
             self._vzorkuj()
+            self._prehled_tick(now)
             self._predej_doplnky()      # nová úroveň nebo úspěch může odemknout doplněk
             self.uloz(now)
         except Exception:
             lg.exception("chyba v časovači služeb")
+
+    def _prehled_tick(self, now):
+        """Zvukovému přehledu stav živých postaviček: připomínky čekání, tep, kontext nad prahem."""
+        info = {}
+        for key, fam in self.hub.fams.items():
+            if fam.fsm.state == GONE:
+                continue
+            info[key] = {"aktivni": lambda fam=fam: self.aktivni(fam), "cwd": fam.cwd,
+                         "pozice": lambda fam=fam: self.pozice(fam), "kolo_od": fam.kolo_od,
+                         "pracuje": fam.fsm.in_round and fam.fsm.state in (LISTENING, THINKING, WORKING),
+                         "kontext_varovan": fam.kontext_varovan}
+        self.zvuky_prehled.tick(now, info)
 
     def _vzorkuj(self):
         """Nový bod historie nálady (Familiar.update ho přidává po HIST_S) → vzorek do statistik."""

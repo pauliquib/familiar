@@ -12,7 +12,9 @@
 // Rozdíly proti KWinu: aktivity GNOME nemá (prázdné = všude); schovat okno posunem mimo obrazovku
 // Mutter nedovolí (drží okna na obrazovce), proto se schovaná postavička skryje (aktor okna)
 // a znovu ukáže při dalším přesunu; „na všech plochách“ u postavičky = stick() + make_above()
-// (vždy navrchu, Qt to na Waylandu samo neumí).
+// (vždy navrchu, Qt to na Waylandu samo neumí). Okno titulku (perch.js titleBar) potřebuje
+// clientGeometry (lišta = rámeček nad obsahem; terminály s CSD lištu od Mutteru nemají, titulek
+// se pak schová), caption terminálu, raiseWindow a callDBus "lista" – všechno tu je.
 
 const HIDDEN = -20000;
 
@@ -110,6 +112,7 @@ export function vytvorPlochu(env) {
         get activeScreen() { return env.display.get_current_monitor(); },
         get activeWindow() { return obal(env.display.focus_window); },
         set activeWindow(w) { if (w) env.aktivuj(w.mw); },
+        raiseWindow: function (w) { if (w && w.mw && w.mw.raise) w.mw.raise(); },   // okno titulku pod postavičky
         clientArea: function (_, kde) {
             if (kde && kde.mw) return obdelnik(kde.mw.get_work_area_current_monitor());
             return obdelnik(env.workspaceManager.get_active_workspace().get_work_area_for_monitor(kde));

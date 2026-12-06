@@ -407,3 +407,116 @@ def test_cli_preview(data_home, tmp_path, capsys):
     assert (w, h) == (8 * 32 * 4, 6 * 32 * 4)
     skin.main([])
     assert "rubin" in capsys.readouterr().out
+
+
+# --- víc dronů než míst ve skinu (zobrazit.drony_max) -------------------------
+
+def test_drone_counts():
+    assert sprites.drone_counts(0, 6) == (0, 0) and sprites.drone_counts(3, 6) == (3, 0)
+    assert sprites.drone_counts(6, 6) == (6, 0)
+    assert sprites.drone_counts(7, 6) == (5, 2)             # poslední místo zabere „+2“
+    assert sprites.drone_counts((6, 9), 12) == (5, 4)       # drony_max 6, subagentů 9
+    assert sprites.drone_counts((12, 9), 6) == (5, 4)
+    assert sprites.drone_counts((2, 5), 6) == (1, 4)
+    assert sprites.drone_counts((1, 5), 6) == (1, 0)        # jedno místo: jen dron
+    assert sprites.drone_counts(4, 0) == (0, 0)             # skin bez dronů
+
+
+def test_plus_n_glyphs_stay_on_canvas():
+    glyph, edge = sprites.plus_n(4, (26, 27, 30, 31), (32, 32))
+    assert len({x for x, _ in glyph}) == 6 and {y for _, y in glyph} == set(range(27, 32))
+    assert not set(glyph) & set(edge)
+    for n in (2, 10, 123):
+        glyph, edge = sprites.plus_n(n, (28, 0, 31, 3), (32, 32))
+        assert all(0 <= x < 32 and 0 <= y < 32 for x, y in glyph + edge)
+
+
+def _drone_pixels(s, anim, i, look):
+    """Pixely, kterými se snímek s drony liší od snímku bez nich."""
+    base = s.render(anim, i, look[:4] + (0, 0))[0]
+    return {k for k, (a, b) in enumerate(zip(base, s.render(anim, i, look)[0])) if a != b}
+
+
+def test_builtin_draws_more_drones_and_plus_n():
+    b = skin.builtin()
+    look = lambda n, ph=0: ("klid", None, None, 0, n, ph)
+    counts = [len(_drone_pixels(b, "idle", 0, look(n))) for n in range(7)]
+    assert counts == sorted(counts) and len(set(counts)) == 7       # každý dron přidá pixely
+    assert min(k % 32 for k in _drone_pixels(b, "idle", 0, look(6)) - _drone_pixels(b, "idle", 0, look(3))) >= 26
+    six = _drone_pixels(b, "idle", 0, look(6))
+    assert _drone_pixels(b, "idle", 0, look((6, 9))) != six         # 5 dronů a „+4“
+    assert _drone_pixels(b, "idle", 0, look(12)) == _drone_pixels(b, "idle", 0, look((12, 12)))
+    assert b.render("idle", 0, look(4))[0] != b.render("idle", 0, look(4, 1))[0]
+    px = b.render("idle", 0, look(7))[0]
+    assert px.count(6) > b.render("idle", 0, look(5))[0].count(6)  # číslice v barvě očí dronů
+
+
+def test_package_robokun_matches_builtin_with_many_drones(robokun):
+    for anim, (_, poses) in sprites.ANIMS.items():
+        for i in range(0, len(poses), 3):
+            for n in (4, 5, 6, 7, 9, 12, 25, (6, 9), (2, 5), (1, 4)):
+                for ph in (0, 1):
+                    look = ("radost", "cap", None, 0, n, ph)
+                    assert robokun.render(anim, i, look)[0] == bytes(sprites.draw(poses[i], look)), (anim, i, n)
+
+
+@pytest.mark.parametrize("sid", sorted(_package_ids()))
+def test_package_skins_draw_more_drones(data_home, sid):
+    s = skin.load(sid)
+    slots = s.drone_slots()
+    assert len(slots) >= 5 and [t for t, *_ in slots[:3]] == s.drones   # nejdřív drony skinu
+    w, h = s.size
+    sheet = s.drone_sheet
+    for j, (tag, dx, dy, off) in enumerate(slots):
+        cells = [{(x + dx, y + dy) for x, y, _ in sheet.frames[tag.frames[(p + off) % len(tag.frames)]]}
+                 for p in (0, 1)]
+        assert all(0 <= x < w and 0 <= y < h for c in cells for x, y in c), (sid, j)
+        for t2, dx2, dy2, off2 in slots[:j] if j >= 3 else ():     # kopie nepřekryje jiný dron v žádné fázi
+            for p in (0, 1):
+                other = {(x + dx2, y + dy2) for x, y, _ in sheet.frames[t2.frames[(p + off2) % len(t2.frames)]]}
+                assert not cells[p] & other, (sid, j)
+        if j >= 3:
+            assert off == 1 and dx > 0             # druhá strana, opačná fáze
+    anim = s.anim_for("working", "Bash")
+    look = lambda n: ("klid", None, None, 0, n, 0)
+    drawn = [len(_drone_pixels(s, anim, 0, look(n))) for n in range(len(slots) + 1)]
+    assert drawn == sorted(drawn) and len(set(drawn)) == len(drawn), drawn
+    over = s.render(anim, 0, look(len(slots) + 3))[0]
+    assert over != s.render(anim, 0, look(len(slots)))[0]     # „+N“ místo posledního dronu
+    assert s.render(anim, 0, look((6, 9)))[0] == s.render(anim, 0, look((6, 9)))[0]
+    assert s.render(anim, 0, look(len(slots) + 3))[0] == s.render(anim, 0, look((12, len(slots) + 3)))[0]
+
+
+def _occupancy_naivne(s):
+    """Původní výpočet obsazenosti (pixel po pixelu, snímek po snímku) jako reference."""
+    w, h = s.size
+    occ = [0.0] * (w * h)
+    tags = s.body.tags
+    for name, t in tags.items():
+        fx = s.fx.tags.get(name) if s.fx else None
+        wt = 1.0 / (len(t.frames) * len(tags))
+        for i, f in enumerate(t.frames):
+            hit = {k for k, v in enumerate(s.body.frames[f]) if v}
+            if fx:
+                hit |= {y * w + x for x, y, v in s.fx.frames[fx.frames[i % len(fx.frames)]] if v}
+            for k in hit:
+                occ[k] += wt
+    if s.emote:
+        for k in {y * w + x for fr in s.emote.frames for x, y, v in fr if v}:
+            occ[k] += 0.5
+    return occ
+
+
+@pytest.mark.parametrize("sid", ["robokun", "skejtak"])
+def test_mista_dronu_spocitana_pri_nacteni(data_home, sid, monkeypatch):
+    """Review: místa dronů (zrcadlové kopie) se počítala líně při prvním kreslení víc dronů,
+    15–145 ms uprostřed snímku. Teď hned při načtení skinu a rychlejší obsazenost se shoduje
+    s původním výpočtem."""
+    s = skin.load(sid)
+    assert s._slots is not None and len(s._slots) > len(s.drones)
+    vola = []
+    monkeypatch.setattr(s, "_mirror_slots", lambda: vola.append(1) or [])
+    s.render(s.anim_for("working", "Bash"), 0, ("klid", None, None, 0, 9, 0))
+    assert vola == []       # kreslení už nic nepočítá
+    occ, ref = s._occupancy(), _occupancy_naivne(s)
+    assert len(occ) == len(ref) and all(abs(a - b) < 1e-9 for a, b in zip(occ, ref))

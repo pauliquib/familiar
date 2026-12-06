@@ -42,6 +42,8 @@ def test_nastaveni_doplni_vychozi_a_ticho():
 
 def test_zakladni_pripad_upozorni():
     assert up.pravidla(up.DOKONCENO, {"trvani_s": 60}, nast(), T0) == (True, True, "ok")
+    assert up.pravidla(up.KONEC, {"trvani_s": 2}, nast(), T0) == (True, True, "ok")    # konec i u krátkého kola
+    assert up.pravidla(up.KONEC, {"aktivni": True}, nast(), T0) == (False, False, "terminál je aktivní")
 
 
 @pytest.mark.parametrize("druh, kontext, kw, duvod", [
@@ -103,6 +105,9 @@ def test_rate_limit():
 def test_text_bez_promptu():
     assert up.text_pro(up.DOKONCENO, {"trvani_s": 75}) == "Hotovo za 1 min 15 s"
     assert up.text_pro(up.DOKONCENO, {"trvani_s": 3725}) == "Hotovo za 1 h 2 min"
+    assert up.text_pro(up.DOKONCENO, {"trvani_s": 75, "pozadi": 2}) == "Hotovo za 1 min 15 s, na pozadí běží ještě 2"
+    assert up.text_pro(up.KONEC, {"trvani_s": 75, "pozadi": 0}) == "Vše hotovo, čeká na tebe (kolo 1 min 15 s)"
+    assert up.text_pro(up.KONEC, {}) == "Vše hotovo, čeká na tebe"
     assert up.text_pro(up.POVOLENI, {"nastroj": "mcp__git__status"}) == "Čeká na povolení: mcp__git__status"
     assert up.text_pro(up.POVOLENI, {"nastroj": "rm -rf / TAJNE"}) == "Čeká na povolení"
     assert up.text_pro(up.OTAZKA, {"prompt": "TAJNE"}) == "Má otázku"
@@ -133,7 +138,9 @@ def _ev(hook, **raw):
 
 
 def test_druh_udalosti_a_ruseni():
-    assert [up.druh_udalosti(e) for e in _ev("Stop")] == [up.DOKONCENO]
+    assert [up.druh_udalosti(e) for e in _ev("Stop")] == [up.KONEC]
+    assert [up.druh_udalosti(e) for e in _ev("Stop", background_tasks=[{}])] == [up.DOKONCENO]
+    assert [up.druh_udalosti(e) for e in _ev("Stop", agent_id="a")] == [None]
     assert [up.druh_udalosti(e) for e in _ev("PermissionRequest", tool_name="Bash")] == [up.POVOLENI]
     assert [up.druh_udalosti(e) for e in _ev("PermissionRequest", tool_name="AskUserQuestion")] == [up.OTAZKA]
     assert [up.druh_udalosti(e) for e in _ev("StopFailure", error="x")] == [up.CHYBA]
@@ -324,19 +331,25 @@ def _vzorky(path):
 
 
 def test_zvuky_v_balicku_aktualni_a_ve_formatu(tmp_path):
+    from familiar import config, synteza
     gen = _zvuky_gen()
-    assert set(gen.DRUHY) == set(up.DRUHY) and set(gen.SADY) == set(up.SADY)
+    assert set(gen.DRUHY) == set(up.DRUHY) | set(config.DRUHY_ZVUKU) and set(gen.SADY) == set(up.SADY)
     gen.export(str(tmp_path))
     for sada in gen.SADY:
-        for druh in up.DRUHY:
+        for druh in gen.DRUHY:
             nove, balik = tmp_path / sada / f"{druh}.wav", os.path.join(up.ZVUKY_DIR, sada, f"{druh}.wav")
             (p1, s1), (p2, s2) = _vzorky(nove), _vzorky(balik)
-            assert p1 == p2 and len(s1) == len(s2)
-            assert max(abs(a - b) for a, b in zip(s1, s2)) <= 1      # libm smí zaokrouhlit jinak
+            assert p1 == p2 and len(s1) == len(s2), (sada, druh)
+            assert max(abs(a - b) for a, b in zip(s1, s2)) <= 1, (sada, druh)    # libm smí zaokrouhlit jinak
             assert (p2.nchannels, p2.sampwidth, p2.framerate) == (1, 2, gen.RATE)
-            assert 0.1 <= p2.nframes / p2.framerate <= 0.6
-            assert abs(max(abs(x) for x in s2) / 32767 - gen.PEAK) < 0.01
-            assert s2[0] == 0 and abs(s2[-1]) < 300        # náběh a konec bez lupnutí
+            delka = p2.nframes / p2.framerate
+            if druh in up.DRUHY:
+                assert 0.1 <= delka <= 0.6, (sada, druh, delka)
+            else:       # průběh krátce, připomínka (úroveň 1) a příchod/odchod nejvýš jako upozornění
+                assert 0.02 <= delka <= 0.5, (sada, druh, delka)
+            gain = synteza.HLASITOST.get(druh, 1.0)
+            assert abs(max(abs(x) for x in s2) / 32767 - gen.PEAK * gain) < 0.01, (sada, druh)
+            assert s2[0] == 0 and abs(s2[-1]) < 300, (sada, druh)        # náběh a konec bez lupnutí
     assert "CC0" in (tmp_path / "CREDITS.txt").read_text()
     assert (tmp_path / "CREDITS.txt").read_text() == open(os.path.join(up.ZVUKY_DIR, "CREDITS.txt")).read()
 
@@ -349,8 +362,9 @@ def test_wheel_obsahuje_zvuky(tmp_path):
         sys.path.pop(0)
     name = familiar_build.build_wheel(str(tmp_path))
     names = zipfile.ZipFile(tmp_path / name).namelist()
-    for sada in ("pipani", "jemne"):
-        for druh in up.DRUHY:
+    from familiar import config
+    for sada in config.SADY_ZVUKU:
+        for druh in up.DRUHY + config.DRUHY_ZVUKU:
             assert f"familiar/zvuky/{sada}/{druh}.wav" in names
     assert "familiar/zvuky/CREDITS.txt" in names
 

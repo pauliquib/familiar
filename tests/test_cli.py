@@ -481,3 +481,81 @@ def test_private_runtime_dir_without_xdg(tmp_path, monkeypatch):
 def test_python_m_familiar_exit_code():
     r = subprocess.run([sys.executable, "-m", "familiar", "config"], capture_output=True, cwd=ROOT)
     assert r.returncode == 2
+
+
+# --- familiar titulek (přepis titulku okna, docs/titulky.md) ---
+
+def test_najdi_claude_nad_sebou_a_na_tty(monkeypatch):
+    from familiar import hub
+    me = os.getpid()
+    strom = {me: ("python3", 500), 500: ("fish", 400), 400: ("claude", 300), 300: ("kitty", 1)}
+    monkeypatch.setattr(hub, "_stat", lambda pid: strom.get(pid))
+    assert cli.najdi_claude() == 400                # `! familiar titulek …` uvnitř Claude Code
+    # bez claude nad sebou: nejnovější claude na stejném tty
+    strom[500] = ("fish", 1)
+    strom.update({900: ("claude", 1), 950: ("claude", 1), 990: ("bash", 1)})
+    tty = {me: 34817, 900: 34817, 950: 34818, 990: 34817}
+    monkeypatch.setattr(hub, "tty_of", lambda pid: tty.get(pid, 0))
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda d=".": ["900", "950", "990", "self"] if d == "/proc" else real(d))
+    assert cli.najdi_claude() == 900
+    tty[me] = 0                                     # bez terminálu
+    assert cli.najdi_claude() is None
+
+
+@pytest.fixture
+def run_titulky(tmp_path, monkeypatch):
+    d = tmp_path / "run"
+    os.makedirs(d, mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(d))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    return d
+
+
+def test_titulek_cli_zapise_prepis(run_titulky, monkeypatch, capsys):
+    from familiar import titulek
+    pid = str(os.getpid())
+    assert cli.main(["titulek", "Anténa F3.8", "--pid", pid]) == 0
+    assert titulek.Prepisy().nacti() == {pid: {"text": "Anténa F3.8"}}
+    assert cli.main(["titulek", "--styl", "plamen", "--sablona", "{repo} {preklep}", "--pid", pid]) == 0
+    out = capsys.readouterr().out
+    assert "{preklep}" in out and "pozor" in out
+    assert titulek.Prepisy().nacti() == {pid: {"text": "Anténa F3.8", "styl": "plamen", "sablona": "{repo} {preklep}"}}
+    assert cli.main(["titulek", "", "--styl", "", "--pid", pid]) == 0      # "" = zrušit pole
+    assert titulek.Prepisy().nacti() == {pid: {"sablona": "{repo} {preklep}"}}
+    # --ukaz (i bez voleb): přepis a co platí
+    capsys.readouterr()
+    assert cli.main(["titulek", "--pid", pid]) == 0
+    out = capsys.readouterr().out
+    assert f"proces claude {pid}" in out and "přepis sablona: {repo} {preklep}" in out
+    assert "platí styl: nativni" in out and "zapnuto ne" in out and "pozor" in out
+    assert cli.main(["titulek", "--zpet", "--pid", pid]) == 0
+    assert titulek.Prepisy().nacti() == {}
+
+
+def test_titulek_cli_chyby(run_titulky, monkeypatch):
+    pid = str(os.getpid())
+    for argv, text in ((["--styl", "neni"], "neexistuje"), (["--styl", "Plamen!"], "neexistuje"),
+                       (["x", "--zpet"], "--zpet"), (["x", "--pid", "99999999"], "neběží")):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["titulek", *argv] + ([] if "--pid" in argv else ["--pid", pid]))
+        assert text in str(e.value), argv
+    monkeypatch.setattr(cli, "najdi_claude", lambda: None)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["titulek", "x"])
+    assert "--pid" in str(e.value) and "! familiar titulek" in str(e.value)
+
+
+def test_doctor_titulky(tmp_path, monkeypatch):
+    from familiar import config, okna
+    cfg = config.defaults()
+    assert doctor.titulky_check(cfg, None)[0] is True
+    cfg["titulek"].update(zapnuto=True, prepsat=True)
+    monkeypatch.setattr(doctor.install, "_load_settings", lambda: {"env": {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}})
+    monkeypatch.setattr(okna, "zvol", lambda volba="auto", env=None: ("kwin", "test"))
+    ok, _, detail = doctor.titulky_check(cfg, None)
+    assert ok is True and "styl nativni" in detail and "prepsat ano" in detail and "CLAUDE_CODE" not in detail
+    monkeypatch.setattr(doctor.install, "_load_settings", lambda: {})
+    assert "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1" in doctor.titulky_check(cfg, None)[2]
+    monkeypatch.setattr(okna, "zvol", lambda volba="auto", env=None: ("zadny", "test"))
+    assert doctor.titulky_check(cfg, None)[0] is None
