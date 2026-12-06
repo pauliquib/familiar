@@ -8,16 +8,15 @@ z průběhu rozhovoru a klobouk podle tématu. Návrh a model nálady popisuje
 
 ## Ukázky
 
-Postavička sedí na titulku okna terminálu. Baterka vedle ní je měřič obsazení kontextu.
+Postavička sedí na titulku okna terminálu. Kapsle vedle ní je měřič obsazení kontextu.
 
 | | |
 |---|---|
-| ![Robo-kun na titulku terminálu](docs/obrazky/robokun-1.png) | ![Robo-kun s kloboukem](docs/obrazky/robokun-2.png) |
-| ![Květina](docs/obrazky/kvetina-1.png) | ![Květina s reakcí nad hlavou](docs/obrazky/kvetina-2.png) |
-| ![Květina s reakcí nad hlavou](docs/obrazky/kvetina-3.png) | ![Robo-kun Rubín s pomocníkem](docs/obrazky/rubin.png) |
-| ![Vánoční Robo-kun v klidu, padá sníh](docs/obrazky/vanoce-klid.png) | ![Vánoční Robo-kun píše na klávesnici](docs/obrazky/vanoce-psani.png) |
+| ![Skejťák jede na prkně po titulku terminálu](docs/obrazky/skejtak.png) | ![Robo-kun na titulku terminálu](docs/obrazky/robokun.png) |
+| ![Květina](docs/obrazky/kvetina.png) | ![Robo-kun Rubín](docs/obrazky/rubin.png) |
+| ![Vánoční Robo-kun s čepicí](docs/obrazky/vanoce.png) | |
 
-Skiny Robo-kun, Květina, Robo-kun Rubín a vánoční Robo-kun (`vanoce`). Robo-kun má dalších šest barevných variant (`familiar skins` vypíše všechny).
+Skiny Skejťák (`skejtak2`), Robo-kun, Květina, Robo-kun Rubín a vánoční Robo-kun (`vanoce`). Robo-kun má dalších šest barevných variant (`familiar skins` vypíše všechny). Familiar umí kreslit i vlastní titulek okna, ukázky stylů jsou v [Titulky oken](#titulky-oken).
 
 ## Požadavky
 
@@ -141,17 +140,19 @@ a co mu chybí, ukáže `familiar doctor`.
 
 Když jiné okno zakryje titulek terminálu, postavička na něm ve výchozím nastavení (`navrchu`)
 zůstane, ale to okno ji zakryje stejně jako terminál: zakrytá část postavičky se nekreslí a klik
-do ní jde do okna nad ní. Volba `[okno] zakryti` to mění: `schovat` ji schová (čekající si sedne do rohu),
+do ní jde do okna nad ní. Okno přichycené k terminálu (třeba dlaždice těsně nad ním, dotýká se ho
+jen hranou) postavičku nezakryje ani aktivní; zakryje ji, až když do terminálu zajede nebo se od něj
+oddálí. Volba `[okno] zakryti` to mění: `schovat` ji schová (čekající si sedne do rohu),
 `rada` ji posadí do řady v rohu obrazovky podle `rada_roh` (výchozí vpravo dole, nad panelem)
 a po odkrytí titulku se vrátí. U minimalizovaného terminálu nebo terminálu na jiné ploše či
 aktivitě se postavička schová vždy. Když je okno terminálu zakryté úplně (není z něj vidět nic),
 postavička se v režimu `navrchu` také schová (čekající si sedne do rohu); v režimu `rada` zůstává
 i úplně zakrytá v řadě.
 
-Nabídka: *Panel nálady…*, *Statistiky a úspěchy…*, *Ztlumit emoty*, *Uspat* (z lišty *Uspat všechny*, *Notifikace*, *Zvuky*), *Režim
-soustředění*, *Přepnout na dock/perch*, *Skin*, *Nastavení…*, *Ukončit familiara*.
+Nabídka: *Panel nálady…*, *Statistiky a úspěchy…*, *Ztlumit emoty*, *Uspat* (z lišty *Uspat všechny*, *Notifikace*, *Zvuky*, *Zvukový přehled*), *Režim
+soustředění*, *Titulek* (viz [Titulky oken](#titulky-oken)), *Přepnout na dock/perch*, *Skin*, *Nastavení…*, *Ukončit familiara*.
 
-- **Uloží se do `config.toml`:** emoty, soustředění, notifikace, zvuky, režim perch/dock a skin. Zapíše se jen
+- **Uloží se do `config.toml`:** emoty, soustředění, notifikace, zvuky (i profil zvukového přehledu), režim perch/dock a skin. Zapíše se jen
   změněný klíč, komentáře v souboru zůstanou. Když soubor neexistuje, vznikne až při první
   změně.
 - **Neuloží se:** *Uspat*. Platí jen do ukončení daemonu. Probuzení jedné postavičky zruší
@@ -204,12 +205,14 @@ platí výchozí hodnoty pro celý soubor. Neznámé klíče vyvolají jen varov
 | --- | --- |
 | (nahoře) | `verze` (neměnit), `rezim` (auto/perch/dock), `skin`, `tichy`, `soustredeni`, `nastaveni` (jednoduche/pokrocile: režim dialogu nastavení) |
 | `[okno]` | měřítko pixelů v docku a na okně, strana a odsazení na titulku, mezery, perioda snímků, názvy procesů terminálů, `backend` oken (viz [Prostředí](#prostředí)) |
-| `[zobrazit]` | zapnutí vrstev: nálada, klobouky, emoty, drony subagentů |
+| `[zobrazit]` | zapnutí vrstev: nálada, klobouky, emoty, drony subagentů; `drony_max` (nejvýš dronů, další jako „+N“) |
+| `[vzhled]` | moderní vzhled postavičky: `styl` (moderni/pixel: bublina, měřič kontextu a štítek „+N“), `skalovani` (ostre/pixel), `stin`, `prechody` (příchod a odchod); viz odstavec pod tabulkou |
 | `[klid]` | jak dlouho visí emote, rozestup emotů, délka fronty |
 | `[postavicka]` | ustálení stavu, odchod po konci session, usnutí |
 | `[nalada]` | časové konstanty a základ nálady, hystereze, detekce opakování a únavy; podsekce `impulsy`, `prahy`, `unava`, `slova` (regexy) |
 | `[temata]` | vyprchání bodů, práh zobrazení; podsekce `klobouky`, `slova`, `nastroje`, `[[temata.prikazy]]` |
-| `[upozorneni]` | notifikace a zvuky (sada, hlasitost), druhy, jen při neaktivním terminálu, prodleva čekání, délka kola, noční klid, limity, `nalehave_kriticke` (obchází Nerušit, výchozí ne), `vlastni` zvuky |
+| `[upozorneni]` | notifikace a zvuky (sada, hlasitost), druhy (`konec` = doběhlo všechno včetně subagentů a úloh na pozadí a agent čeká na tebe; notifikace zůstane, dokud neodpovíš), jen při neaktivním terminálu, prodleva čekání, délka kola, noční klid, limity, `nalehave_kriticke` (obchází Nerušit, výchozí ne), `vlastni` zvuky |
+| `[zvuky]` | [zvukový přehled](#zvukový-přehled): `profil` (ticho/dulezite/prehled/vse), `hlasitost_prubehu` (% hlavní), `hlas_okna`, `i_aktivni`, `druhy`, `hustota` (zvuků za 10 s), `klid_nastroju_s`, připomínky čekání `pripominka_s` a `pripominka_max`, `tep_s`, `vlastni` zvuky |
 | `[statistiky]` | denní statistiky: zapnutí, retence ve dnech, interval ukládání |
 | `[postup]` | úrovně a úspěchy: zapnutí, oznamování nových úspěchů, interval ukládání; odemčené doplňky `doplnek_klobouk` ("" žádný, "auto", id), `klobouk_vzdy`, `emoty_v_klidu`, `klid_emote_s` |
 | `[agenti]` | postavičky pro Gemini CLI a Codex (vypnutý agent = jeho události se ignorují) |
@@ -219,6 +222,9 @@ platí výchozí hodnoty pro celý soubor. Neznámé klíče vyvolají jen varov
 | `[povoleni]` | povolení z bubliny: `zapnuto` (výchozí false), `timeout_s`, `timeout_agent_s` |
 | `[prochazky]` | procházky: `zapnuto`, `interval_s` (průměrná pauza), `rychlost` (px/s), `dosah` (px) |
 | `[mys]` | reakce na myš: `zapnuto`, `klik` (oboji/terminal/stouchnout), `hlazeni`, `najeti` |
+| `[titulek]` | titulky oken: `zapnuto` (výchozí false), `styl`, `sablona`, `repo_jmeno`, `prepsat`, `animace`, `snimek_ms`, `max_sirka` (viz [Titulky oken](#titulky-oken)) |
+
+Vzhled postavičky (`[vzhled]`) je výchozí moderní: zaoblená bublina a měřič, pilulka „+N“, vyhlazené hrany při necelém měřítku (`skalovani = "ostre"`: sprite se nejdřív zvětší celočíselně a pak plynule zmenší, takže pixely jsou stejně velké), měkký stín pod postavičkou a krátké prolnutí při příchodu a odchodu. Vrátit dnešní pixelový vzhled znamená `styl = "pixel"`, `skalovani = "pixel"`, `stin = false` a `prechody = false`. Stín nevyjde z okna postavičky (okno se kvůli němu nezvětšuje), takže u postav, které stojí až u dolního okraje, je vidět hlavně po stranách a mezi nohama.
 
 - **Tichý režim** (`tichy = true`): nad hlavou se neukazují emoty a za běžícími subagenty
   nelétají drony.
@@ -250,7 +256,8 @@ Když odpovíš v terminálu, bublina zmizí s další událostí té session. Z
 ohlásí `familiar doctor` jako POZOR. Podrobnosti v [docs/povoleni.md](docs/povoleni.md).
 
 **Procházky.** V klidu se postavička občas projde po titulku okna směrem dovnitř (k tlačítkům
-okna nejde, do textu titulku nezajde; šířku textu odhaduje KWin skript podle délky titulku),
+okna nejde, do textu titulku nezajde; šířku textu odhaduje KWin skript podle délky titulku,
+se zapnutým [titulkem okna](#titulky-oken) bere jeho skutečnou šířku),
 zastaví se, otočí a vrátí. V docku chodí po své buňce. Měřič, pomocníci i bublina jdou s ní.
 Když začne práce nebo čekání, zůstane stát, kde je, a domů dojde, až bude zase chvíli klid.
 Skin s animací chůze (`walking` v `[activity]`) kráčí a podle směru se zrcadlí (`facing`),
@@ -261,6 +268,68 @@ myší tam a zpátky vykouzlí srdíčko, najetí myší ji zaujme. `[mys] klik`
 v perch: `oboji` (výchozí: přepne na terminál a šťouchne), `terminal` (jen přepne, šťouchá se
 prostředním tlačítkem), `stouchnout` (šťouchne, na terminál přepne dvojklik). V soustředění
 postavička na myš nereaguje a neprochází se, v tichém režimu reaguje bez emotů.
+
+## Zvukový přehled
+
+Aniž se díváš na obrazovku, poznáš podle zvuku, co agent dělá, kdy potřebuje tebe a ve kterém
+okně. Krátké zvuky (earcony) syntetizované kódem, ve třech sadách: `jemne` (zvonky, výchozí),
+`pipani` (8-bit) a `priroda` (dřevěné ťukání, kapky, zvonkohra, ptáci). Sada a hlavní hlasitost
+jsou společné s upozorněními (`[upozorneni] sada`, `hlasitost`).
+
+| Profil (`[zvuky] profil`) | Co zní |
+| --- | --- |
+| `ticho` | nic (ani zvuky upozornění; notifikace zůstávají) |
+| `dulezite` (výchozí) | upozornění jako dřív (hotovo, vše hotovo, povolení, otázka, chyba) a připomínka, když agent pořád čeká na tvou odpověď (po 2 min, nejvýš 3×, pokaždé naléhavěji) |
+| `prehled` | navíc průběh práce, potichu (40 % hlavní hlasitosti): prompt přijat, čtení / úprava / příkaz / web / hledání (jen začátek série, pak 8 s klid), testy prošly / selhaly, git commit / push, subagent spuštěn / doběhl, přerušeno (Esc), kontext nad prahem, příchod a odchod session |
+| `vse` | navíc velmi tichý tep jednou za minutu dlouhé práce, když z okna nic jiného nezaznělo |
+
+- **Které okno:** každé okno má vlastní hlas, trochu jinou výšku (stejný projekt zní pokaždé
+  stejně, dvě okna nikdy stejně) a stereo podle polohy terminálu na obrazovce: okno vlevo
+  zní zleva. Polohu zná familiar z lišty terminálu, když je zapnutý [titulek okna](#titulky-oken)
+  (na X11 vždy); jinak rozloží okna do stran podle pořadí. Vypíná `hlas_okna = false`.
+- **Klid:** nejvýš `hustota` (4) zvuků za 10 s ze všech oken, průběh nikdy nepřeruší hrající
+  zvuk a zahodí se dřív než cokoli důležitého. Tichý režim, soustředění a noční klid umlčí
+  i přehled. Průběh zní i z aktivního okna (`i_aktivni`), důležité podle `[upozorneni] jen_neaktivni`.
+- **Vyzkoušení:** `familiar zvuky` vypíše všechny druhy, co znamenají, jak zní a zda je profil
+  hraje; `familiar zvuky --prehraj testy_ok push --sada priroda` je přehraje, `--vse` všechny
+  po sobě, `--hlas 1 --pan -1` jako z okna vlevo. V nastavení (záložka Upozornění) je u každého
+  druhu tlačítko ▶. Rychlá volba profilu: nabídka v liště *Zvukový přehled*.
+
+Tabulka všech zvuků, aby se daly naučit: [docs/zvuky.md](docs/zvuky.md).
+
+## Titulky oken
+
+Familiar umí přepsat nadpis okna terminálu, ve kterém běží agent: lepší text (repo, podsložka,
+větev, téma od Claude Code, stav agenta) a vlastní styl (nativní jako lišta KDE, sklo, aurora,
+minimal, terminal, neon, glitch, plamen, duha, zlato, pixelové písmo, matrix, LED panel; hierarchie
+názvu a podsložky, vektorová ikona stavu a animace podle toho, co agent dělá).
+Kreslí ho průhledné okno familiara přes titulkovou lištu terminálu mezi postavičkami a tlačítky
+okna; myš jím prochází do lišty (tažení, dvojklik). Jen v režimu perch (KDE, GNOME s rozšířením,
+X11), ve výchozím stavu vypnuto.
+
+![Titulek okna ve stylech glitch, neon, plamen a matrix, vedle Skejťák](docs/obrazky/titulky.png)
+
+- **Zapnutí:** nabídka postavičky *Titulek → Překryv titulku*, dialog nastavení (záložka Zobrazit,
+  rámeček *Titulek okna*), nebo `[titulek] zapnuto = true`. Platí hned.
+- **Styly:** `familiar titulky` (nebo *Titulek → Editor titulků…*) otevře editor stylů s živým
+  náhledem lišty: písmo, výplň, obrys, záře, pozadí, animace, reakce na stav a náladu a šablona
+  textu. Vlastní styly leží v `~/.config/familiar/titulky/`.
+- **Jedno okno:** *Titulek → Styl pro toto okno*, *Vlastní text…*, *Vlastní šablona…*,
+  *Zpět na výchozí*, nebo z terminálu (i jako `! familiar titulek …` přímo v Claude Code):
+
+  ```sh
+  familiar titulek "Anténa F3.8"        # pevný text tohoto okna
+  familiar titulek --styl plamen        # styl jen pro toto okno
+  familiar titulek --sablona "{repo} · {vetev}"
+  familiar titulek --ukaz               # co platí; --zpet = zpět na výchozí, --pid PID jiný proces
+  ```
+- **Skutečný titulek** (`[titulek] prepsat = true`): text jde i do titulku okna (OSC 2 do terminálu),
+  takže ho uvidí lišta úloh a přepínač oken. Claude Code titulek sám přepisuje; familiar si jeho
+  téma pamatuje a svůj text vrátí nejvýš jednou za sekundu. Přetahování vypne
+  `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` v `env` v `~/.claude/settings.json` (familiar ho sám
+  nezapisuje); `{tema}` pak zůstane prázdné, téma od familiara dává `{tema_familiar}`.
+
+Šablona, pole, model stylu a podrobnosti: [docs/titulky.md](docs/titulky.md).
 
 ## Skiny
 
@@ -315,8 +384,11 @@ původní. *Použít jako vzhled* nastaví skin v nastavení. Podrobnosti jsou v
 | `familiar config --init\|--check\|--show\|--path` | konfigurace |
 | `familiar nastaveni` | dialog nastavení |
 | `familiar editor [id]` | editor familiárů a jejich animací (záložka nastavení) |
+| `familiar titulky [--styl ID]` | editor stylů titulků oken |
+| `familiar titulek ["text"] [--styl ID] [--sablona S] [--zpet] [--ukaz] [--pid PID]` | titulek jednoho okna (přepis pro proces claude) |
 | `familiar skins` | dostupné skiny |
 | `familiar statistiky [--json]` | dnešek, týden, úroveň a úspěchy z uložených souborů |
+| `familiar zvuky [--prehraj DRUH…] [--vse] [--sada S] [--hlas N]` | zvuky upozornění a zvukového přehledu: seznam a zkouška |
 | `familiar tune [--soubor F] [--config F]` | přesnost nálady z oprav a návrh prahů |
 | `familiar demo ID [--speed N] [--gap S]` | přehraje nahrávku v okně (dock) |
 | `familiar replay [-t] [ID…]` | souhrn nahrávek bez okna |
@@ -361,7 +433,8 @@ rm -r ~/.local/share/familiar    # zálohy (backup/), vlastní skiny (skins/)
     `journalctl --user` u `gnome-shell`).
   - Když perch nejde spustit, familiar přepne do docku.
   - Terminál musí být v `okno.terminaly` (změna platí pro nové postavičky).
-  - Umístění na titulku nastavíš klíči `okno.strana` a `okno.odsazeni`.
+  - Umístění na titulku nastavíš klíči `okno.strana` a `okno.odsazeni`. Výchozí odsazení se v KDE
+    spočítá z tlačítek lišty (`kwinrc` `ButtonsOnRight`, velikost z `breezerc`), jinde je 120 px.
 - **Chybí ikona v liště:** doctor ukáže, jestli je lišta dostupná a ikona registrovaná. Bez
   lišty nabídku otevřeš pravým tlačítkem na postavičce.
 - **Emitter** (`familiar-emit`) se spouští při každém hooku. Nikdy nic nevypíše, vždy
@@ -423,7 +496,9 @@ modulů: `emit` (hook), `adapters/claude_code` (událost), `hub` + `fsm` + `mood
   [CC BY 4.0](LICENSES/CC-BY-4.0.txt): smíš je používat a upravovat i komerčně, uveď
   „Pixel Familiars (Pavel Švec)“ a odkaz na tento repozitář. Každý skin má v adresáři
   `CREDITS.txt`.
-- **Zvuky upozornění** v `familiar/zvuky/` jsou CC0 1.0 (syntetizované kódem v `tools/zvuky.py`).
+- **Zvuky upozornění a zvukového přehledu** v `familiar/zvuky/` jsou CC0 1.0 (syntetizované kódem
+  ve `familiar/synteza.py`, soubory zapisuje `tools/zvuky.py`; varianty s hlasem okna vyrábí daemon
+  do `~/.cache/familiar/zvuky/`).
 
 V repozitáři je jen vlastní grafika. Skiny z cizích sad si každý může vytvořit lokálně
 (`familiar skin-import`) do `~/.local/share/familiar/skins/`. Takové skiny do repozitáře

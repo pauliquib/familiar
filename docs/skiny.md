@@ -185,7 +185,7 @@ všechny sheety skinu pak mají tuto velikost). Každý snímek se skládá ze �
 2. **face** – záplata očí a pusy podle nálady, položená na řez `eyes` / `mouth`,
 3. **acc** – klobouk, položený na řez `head`,
 4. **fx** – efekt animace (klávesnice, lupa, tečky…), kreslí se přes klobouk,
-5. **drone** – drony subagentů (1–3),
+5. **drone** – drony subagentů (1–3, další jako kopie na druhé straně, viz níže),
 6. **emote** – reakce vlevo nahoře.
 
 Index palety 0 je průhledný. Ve vrstvách 2–6 platí navíc: **neprůhledný pixel v barvě
@@ -283,6 +283,11 @@ anténu, kterou nepřekryje.
   `familiar/skins/<id> --variant <id>`, viz `VARIANTS` v `skin_export.py`) a vlastní
   skiny jejich generátorem `python3 -I tools/<id>.py` (`kvetina`, `ptacek`, `skejtak`, `skejtak2`).
 - `drone`: tagy `drone1`, `drone2`, `drone3`, každý 2 snímky, každý dron na svém místě plátna.
+  Víc subagentů (až `[zobrazit] drony_max`, výchozí 6): sloupec dronů se zopakuje u protějšího
+  okraje plátna (posunutý, ne zrcadlený, s opačnou fází). Kopie se smí posunout o pár px, aby
+  nezakryla stálé části postavičky víc než drony skinu; kde místo není, kopie chybí. Kdo se
+  nevejde, ukáže se na posledním místě jako „+N“ z pixelových číslic (nejsvětlejší barva dronu
+  s obrysem v nejtmavší barvě palety). Skin smí mít i víc tagů (`drone4`, …).
 
 ### 6. Export
 
@@ -531,7 +536,8 @@ skin.available()                 # [(id, název, zdroj)]
 skin.PackageSkin.from_parts(id, cfg, palety, {vrstva: skin.Sheet.memory(...)})   # skin z paměti (náhled editoru)
 ```
 
-`look = (nálada, klobouk, emote, fáze emote, počet dronů, fáze dronů)` jako dosud z hubu.
+`look = (nálada, klobouk, emote, fáze emote, počet dronů, fáze dronů)` jako dosud z hubu; počet dronů
+je číslo, nebo `(drony_max, počet subagentů)`, když je subagentů víc než `drony_max`.
 
 ## Rozhodnutí o formátu
 
