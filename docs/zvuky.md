@@ -7,7 +7,14 @@ potichu a všechno jde vypnout.
 
 Vyzkoušet: `familiar zvuky` (seznam, ♪ = v tvém profilu hraje), `familiar zvuky --prehraj DRUH…`,
 `familiar zvuky --vse` (všechny po sobě), v nastavení na záložce Upozornění tlačítko ▶ u každého
-druhu.
+druhu. Jinou sadu nebo okno zkusíš takhle:
+
+```sh
+familiar zvuky --prehraj testy_ok push --sada priroda
+familiar zvuky --prehraj konec --hlas 1 --pan -1     # jako z okna vlevo
+```
+
+Sady jsou tři: `jemne` (zvonky, výchozí), `pipani` (8-bit) a `priroda` (dřevěné ťukání, kapky, zvonkohra, ptáci).
 
 ## Profily
 

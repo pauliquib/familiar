@@ -37,6 +37,22 @@ Zvolí se v nabídce postavičky nebo lišty (*Skin*), nebo v `~/.config/familia
 | `skejtak` | Skejťák | Pixel Familiars | CC BY 4.0 | `tools/skejtak.py` |
 | `skejtak2` | Skejťák v0.2 | Pixel Familiars | CC BY 4.0 | `tools/skejtak2.py` |
 
+Barevné varianty Robo-kuna: `rubin` červeno-zlatá, `smaragd` zelená, `safir` modrá, `jantar` jantarová,
+`ametyst` fialová, `grafit` tmavá s červenýma očima, `perla` perleťově bílá. `vanoce` má Santovu čepici, šálu,
+sněžení a dárky místo dronů.
+
+Květina, ptáček a skejťák mají obličej podle nálady, ale klobouky ne. Nad hlavou se občas objeví reakce
+(srdíčko, fajfka, otazník …); květinka znamená, že kolo skončilo bez chyby a familiar má radost.
+
+Do repozitáře patří jen vlastní grafika. Skiny z cizích sad si každý může vytvořit lokálně
+(`familiar skin-import`) do `~/.local/share/familiar/skins/`; familiar je nikam neposílá.
+
+Na titulku terminálu (kapsle vedle postavičky je měřič kontextu):
+
+| Skejťák | Robo-kun | Květina | Rubín | Vánoce |
+| --- | --- | --- | --- | --- |
+| ![Skejťák jede po titulku](obrazky/skejtak.png) | ![Robo-kun na titulku](obrazky/robokun.png) | ![Květina na titulku](obrazky/kvetina.png) | ![Robo-kun Rubín na titulku](obrazky/rubin.png) | ![Vánoční Robo-kun na titulku](obrazky/vanoce.png) |
+
 ### Květina (`kvetina`)
 
 Vlastní dílo projektu, kreslené kódem v [`tools/kvetina.py`](../tools/kvetina.py)
@@ -397,6 +413,8 @@ Skin jde nakreslit i bez Aseprite, v editoru na poslední záložce dialogu nast
 (*Nastavení… → Editor familiárů*, v nabídce *Skin → Editor familiárů…*, z terminálu
 `familiar editor [id]`). Editor čte a zapisuje stejný formát, jaký popisuje tento návod,
 takže skin z editoru jde dál upravovat v Aseprite a naopak.
+
+![Editor familiárů: animace a kreslení Robo-kuna](obrazky/editor.png)
 
 **Lišta nahoře.** Výběr familiara, *Nový…* (prázdný s paletou, reakcemi a drony Robo-kuna,
 plátno 32–64 px, nebo kopie existujícího), *Uložit jako…*, *Import…* (to samé jako

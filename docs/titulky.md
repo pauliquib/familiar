@@ -18,6 +18,36 @@ Volitelně (`[titulek] prepsat = true`) familiar zapíše text i do skutečného
 [Zápis do skutečného titulku](#zápis-do-skutečného-titulku-prepsat)). Bez zapnutého překryvu
 se nezapisuje nic.
 
+## Rychlý začátek
+
+Funguje jen v režimu perch, ve výchozím stavu je vypnutý. Ve Windows Terminalu se kreslí do volného
+místa lišty mezi záložkami a postavičkou; text záložky nemění, a když je záložek moc, zkrátí se nebo zmizí.
+
+![Titulek okna ve stylech glitch, neon, plamen a matrix, vedle Skejťák](obrazky/titulky.png)
+
+- **Zapnutí:** nabídka postavičky *Titulek → Překryv titulku*, dialog nastavení (záložka Zobrazit,
+  rámeček *Titulek okna*), nebo `[titulek] zapnuto = true`. Platí hned.
+- **Styly:** `familiar titulky` (nebo *Titulek → Editor titulků…*) otevře editor stylů s živým
+  náhledem lišty: písmo, výplň, obrys, záře, pozadí, animace, reakce na stav a náladu a šablona
+  textu. Vlastní styly leží v `~/.config/familiar/titulky/`.
+- **Jedno okno:** *Titulek → Styl pro toto okno*, *Vlastní text…*, *Vlastní šablona…*,
+  *Zpět na výchozí*, nebo z terminálu (i jako `! familiar titulek …` přímo v Claude Code):
+
+  ```sh
+  familiar titulek "Anténa F3.8"        # pevný text tohoto okna
+  familiar titulek --styl plamen        # styl jen pro toto okno
+  familiar titulek --sablona "{repo} · {vetev}"
+  familiar titulek --ukaz               # co platí; --zpet = zpět na výchozí, --pid PID jiný proces
+  ```
+- **Skutečný titulek** (`[titulek] prepsat = true`): text jde i do titulku okna (OSC 2 do terminálu),
+  takže ho uvidí lišta úloh a přepínač oken. Claude Code titulek sám přepisuje; familiar si jeho
+  téma pamatuje a svůj text vrátí nejvýš jednou za sekundu. Přetahování vypne
+  `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` v `env` v `~/.claude/settings.json` (familiar ho sám
+  nezapisuje); `{tema}` pak zůstane prázdné, téma od familiara dává `{tema_familiar}`.
+
+Vestavěné styly: nativní jako lišta KDE, sklo, aurora, minimal, terminal, neon, glitch, plamen, duha,
+zlato, pixelové písmo, matrix a LED panel.
+
 ## Moduly
 
 | Modul | Qt | Co dělá |
