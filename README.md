@@ -55,6 +55,35 @@ sh install.sh                # nebo: sh install.sh --autostart
 `familiar install` můžeš spouštět opakovaně, co je hotové, přeskočí. Před změnou ukáže,
 co by udělal, volba `--dry-run`.
 
+### Windows 10/11
+
+```powershell
+winget install astral-sh.uv            # Python 3.12 si uv stáhne sám
+powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart
+```
+
+`install.ps1` nainstaluje balíček přes `uv tool install` (do `~\.local\bin` dá `familiar.exe`,
+`familiarw.exe` bez konzole a `familiar-emit.exe`), spustí `familiar install` (hooky do
+`~\.claude\settings.json`, zástupce *Familiar* v nabídce Start, s `-Autostart` i ve složce
+Po spuštění) a daemon na pozadí (`familiar start`). Na Windows:
+
+- **Perch** funguje s backendem `win` (user32/DWM): postavička sedí na nativním titulku terminálu
+  (WezTerm s `window_decorations = "TITLE | RESIZE"`, Alacritty, mintty …; Windows Terminal kreslí
+  vlastní lištu, postavička pak sedí na horní hraně okna). Rozmístění je tentýž kód jako na X11
+  (`rozmisteni.py`), souřadnice se převádějí podle měřítka každé obrazovky.
+- **Procesy** z Toolhelp snapshotu místo `/proc`; terminál = předek procesu `claude` se jménem
+  z `okno.terminaly` (`wezterm-gui`, `windowsterminal`, `alacritty` …), „tty“ = skořápka přímo
+  pod terminálem (záložka). Hook spouští Claude Code přes Git Bash/cmd, emitter je přeskočí.
+- **Emitter → daemon** jde UDP na 127.0.0.1 s náhodným portem a tajným tokenem ze souboru
+  `%LOCALAPPDATA%\familiar\run\familiar.port`; jediný daemon hlídá pojmenovaný mutex.
+- **Notifikace** jsou zprávy ikony v oznamovací oblasti (oznámení Windows, klik přepne do
+  terminálu), **zvuky** přes QSoundEffect (PySide6-Addons, jen na Windows).
+- `familiar start` spustí daemon na pozadí, `familiar stop` ho ukončí (datagram STOP).
+- Konfigurace, log a statistiky leží jako na Linuxu pod `%USERPROFILE%` (`~\.config\familiar`,
+  `~\.local\state\familiar`, `~\.local\share\familiar`).
+- Na Windows nefunguje: povolení z bubliny (`[povoleni]`) a přepis titulku přes OSC
+  (`[titulek] prepsat`).
+
 ### Instalace bez sítě
 
 `install.sh` nejdřív zkusí spojení s pypi.org (nejvýš 3 s). Bez sítě pak:

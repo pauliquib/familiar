@@ -20,10 +20,8 @@ if ($DryRun) {
     Write-Host "nanečisto: uv tool install --python 3.12 --reinstall-package familiar $repo"
     $args_ += '--dry-run'
 } else {
-
     if (Get-Command familiar -ErrorAction SilentlyContinue) {
         familiar stop | Out-Null     # spuštěný familiar.exe nejde přepsat
-
     }
     uv tool install --python 3.12 --force --reinstall-package familiar $repo
     if ($LASTEXITCODE -ne 0) { Write-Error 'uv tool install selhal' }
