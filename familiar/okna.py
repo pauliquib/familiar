@@ -7,15 +7,16 @@
 #          polohy počítá rozmisteni.py (přepis perch.js) a okna postaviček posouvá Qt
 #   gnome  GNOME Shell na Waylandu: s rozšířením familiara (familiar/gnome.py) jako kwin,
 #          bez něj dock a aktivní okno neznámé
+#   win    Windows 10/11: stav oken přes user32/DWM (familiar/win.py), rozmístění jako x11
 #   zadny  dock, aktivní okno neznámé (jiný Wayland, nic nezjištěno)
-# Volba: [okno] backend v configu, "auto" podle XDG_CURRENT_DESKTOP / XDG_SESSION_TYPE.
+# Volba: [okno] backend v configu, "auto" podle XDG_CURRENT_DESKTOP / XDG_SESSION_TYPE (Windows: win).
 # Backend se volí při startu daemonu (změna configu platí po restartu). Modul jde importovat
 # bez Qt (doctor); Qt a D-Bus se načítají až v metodách.
 import logging, os, shutil, time
 
 from familiar import gnome, rozmisteni
 
-BACKENDY = ("kwin", "x11", "gnome", "zadny")
+BACKENDY = ("kwin", "x11", "gnome", "win", "zadny")
 PREPNOUT_ODEBRAT_MS = 2000      # jednorázový KWin skript aktivace se pak odebere
 X11_OBNOVA_S = 0.25             # stav cizích oken X11 nejvýš takhle často (jako časovač perch.js)
 X11_AKTIVNI_MS = 500
@@ -28,6 +29,8 @@ def zvol(volba="auto", env=None):
     env = os.environ if env is None else env
     if volba in BACKENDY:
         return volba, "nastaveno v configu"
+    if os.name == "nt":
+        return "win", "Windows"
     desktop = env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
     session = env.get("XDG_SESSION_TYPE", "").lower()
     wayland = session == "wayland" or (not session and bool(env.get("WAYLAND_DISPLAY")))
@@ -49,7 +52,7 @@ def backend(volba="auto"):
     """Sdílená instance backendu (daemon: pohledy i služby mají tutéž)."""
     name, _ = zvol(volba)
     if name not in _instance:
-        _instance[name] = {"kwin": Kwin, "x11": X11, "gnome": Gnome}.get(name, Zadny)()
+        _instance[name] = {"kwin": Kwin, "x11": X11, "gnome": Gnome, "win": Win}.get(name, Zadny)()
     return _instance[name]
 
 
@@ -236,6 +239,95 @@ class X11(Zadny):
         return s.aktivuj(win, plocha[0] if plocha else None)
 
 
+class Win(X11):
+    """Windows: stav oken přes user32/DWM (familiar/win.py), rozmístění a umísťovač jako X11.
+    Win32 dává fyzické pixely; převod na logické souřadnice Qt podle obrazovky (QScreen podle
+    jména zařízení, i při různém měřítku obrazovek)."""
+    jmeno = "win"
+
+    def spojeni(self):
+        if self._spojeni is None:
+            from familiar import win
+            self._spojeni = win.Spojeni(_prevod_qt()) if win.WIN else False
+        return self._spojeni or None
+
+    def perch_umi(self):
+        return self.spojeni() is not None
+
+    def perch_start(self, zpravy):
+        if not self.perch_umi():
+            return False
+        self.umistovac = X11Umistovac(self.spojeni(), zpravy)
+        return True
+
+    def aktivni_start(self, okno):
+        from PySide6.QtCore import QTimer
+        s = self.spojeni()
+        if s is None:
+            return False
+
+        def tik():
+            okno.pid = s.aktivni_pid()
+        self._casovac = QTimer(okno)
+        self._casovac.timeout.connect(tik)
+        self._casovac.start(X11_AKTIVNI_MS)
+        tik()
+        return True
+
+    def prepnout(self, pid):
+        s = self.spojeni()
+        hwnd = s.okno_pid(pid) if s is not None else None
+        return bool(hwnd) and s.aktivuj(hwnd)
+
+
+def _prevod_qt():
+    """Funkce [x, y, š, v] fyzicky → {x, y, width, height} v logických souřadnicích Qt.
+    Obrazovky Win32 (EnumDisplayMonitors) se párují s QScreen podle jména zařízení; seznam
+    se obnoví nejvýš jednou za 2 s (připojený monitor, změna měřítka)."""
+    from familiar import win
+    stav = {"cas": float("-inf"), "pary": []}
+
+    def pary():
+        now = time.monotonic()
+        if now - stav["cas"] > 2.0:
+            stav["cas"] = now
+            out = []
+            try:
+                from PySide6.QtGui import QGuiApplication
+                screens = {s.name(): s for s in QGuiApplication.screens()} if QGuiApplication.instance() else {}
+            except ImportError:
+                screens = {}
+            for dev, phys in win.monitory():
+                s = screens.get(dev)
+                if s is None and len(screens) == 1:
+                    s = next(iter(screens.values()))
+                if s is not None:
+                    g = s.geometry()
+                    out.append((phys, (g.x(), g.y(), g.width(), g.height())))
+            stav["pary"] = out
+        return stav["pary"]
+
+    def prevod(r):
+        x, y, w, h = r
+        cx, cy = x + w / 2, y + h / 2
+        best = None
+        for phys, log in pary():
+            px, py, pw, ph = phys
+            if px <= cx < px + pw and py <= cy < py + ph:
+                best = (phys, log)
+                break
+        if best is None:
+            ps = pary()
+            if not ps:
+                return {"x": x, "y": y, "width": w, "height": h}
+            best = min(ps, key=lambda p: abs(p[0][0] + p[0][2] / 2 - cx) + abs(p[0][1] + p[0][3] / 2 - cy))
+        (px, py, pw, ph), (lx, ly, lw, lh) = best
+        kx, ky = lw / pw if pw else 1.0, lh / ph if ph else 1.0
+        return {"x": round(lx + (x - px) * kx), "y": round(ly + (y - py) * ky),
+                "width": round(w * kx), "height": round(h * ky)}
+    return prevod
+
+
 class X11Plocha(rozmisteni.Plocha):
     """Plocha pro rozmisteni.py: cizí okna z X11, okna postaviček z Qt. Přesun posune okno Qt,
     schování (HIDDEN) ho skryje: správce oken by okno mimo obrazovku vrátil zpátky."""
@@ -353,6 +445,8 @@ def kontroly(volba="auto"):
     out = [(True, "backend oken", f"{name} ({proc})")]
     if name == "x11":
         out += _kontroly_x11()
+    elif name == "win":
+        out.append((True, "okna Windows", "user32/DWM: perch na titulku terminálu, aktivní okno, přepnutí do terminálu"))
     elif name == "gnome":
         out += _kontroly_gnome()
     elif name == "zadny":

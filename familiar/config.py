@@ -83,10 +83,24 @@ def _kde_sekce(soubor, sekce):
     return out
 
 
+WIN_TLACITKA_PX = 3 * 46 + 12
+
+
+def vychozi_terminaly():
+    """Výchozí okno.terminaly: linuxové terminály, na Windows i jejich procesy .exe."""
+    out = set(hub.TERMINALS)
+    if os.name == "nt":
+        from familiar import win
+        out |= win.TERMINALY
+    return sorted(out)
+
+
 def odsazeni_tlacitek():
     """Výchozí okno.odsazeni: místo pro tlačítka vpravo na liště KWinu (kwinrc
     [org.kde.kdecoration2] ButtonsOnRight, výchozí „HIAX“; nápověda H se u terminálů
     neukazuje, mezera _ = půl tlačítka), velikost tlačítek z breezerc. Bez KDE OKNO["odsazeni"]."""
+    if os.name == "nt":
+        return WIN_TLACITKA_PX      # minimalizovat, maximalizovat, zavřít (46 px) a okraj
     kwin = _kde_sekce("kwinrc", "org.kde.kdecoration2")
     if kwin is None:
         return OKNO["odsazeni"]
@@ -101,7 +115,7 @@ def defaults():
     return {
         "verze": VERSION, "rezim": "auto", "skin": skin.DEFAULT, "tichy": False, "soustredeni": False,
         "nastaveni": "jednoduche",
-        "okno": {**OKNO, "odsazeni": odsazeni_tlacitek(), "terminaly": sorted(hub.TERMINALS), "backend": "auto"},
+        "okno": {**OKNO, "odsazeni": odsazeni_tlacitek(), "terminaly": vychozi_terminaly(), "backend": "auto"},
         "zobrazit": {"nalada": True, "temata": True, "emoty": True, "drony": True, "drony_max": hub.DRONY_MAX},
         "vzhled": copy.deepcopy(VZHLED),
         "klid": {"emote_s": hub.POP_S, "rozestup_s": hub.POP_GAP_S, "fronta": hub.POP_QUEUE},
@@ -196,7 +210,7 @@ COMMENTS = {
                      "(čekající na uživatele sedne do rohu)."),
     "okno.rada_roh": "roh obrazovky pro řadu zakrytých (zakryti = \"rada\"): vpravo-dole / vpravo-nahore / vlevo-dole / vlevo-nahore",
     "okno.snimek_ms": "perioda překreslení, ms (méně = plynulejší, víc CPU)",
-    "okno.terminaly": "názvy procesů terminálů (/proc/<pid>/comm), na jejichž okno postavička sedne",
+    "okno.terminaly": "názvy procesů terminálů (/proc/<pid>/comm, na Windows jméno .exe bez přípony), na jejichž okno postavička sedne",
     "zobrazit": "zapnutí jednotlivých vrstev",
     "zobrazit.nalada": "obličej a barvy podle nálady (vypnuto = vždy klid)",
     "zobrazit.temata": "klobouk podle tématu rozhovoru",
@@ -355,12 +369,12 @@ COMMENTS.update({
 
 # backend oken (familiar/okna.py, M18): kdo zná polohu cizích oken, posadí postavičky na titulek,
 # hlásí aktivní okno a přepne do terminálu; "auto" podle XDG_CURRENT_DESKTOP a XDG_SESSION_TYPE
-OKNA_BACKENDY = ("auto", "kwin", "x11", "gnome", "zadny")
+OKNA_BACKENDY = ("auto", "kwin", "x11", "gnome", "win", "zadny")
 ENUMS["okno.backend"] = OKNA_BACKENDY
 COMMENTS["okno.backend"] = ("backend oken: auto (KDE → kwin, GNOME na Waylandu → gnome, jiná X11 session → x11,\n"
                             "jinak zadny) / kwin (KWin skripty) / x11 (správce oken s EWMH) / gnome (rozšíření\n"
                             "GNOME Shellu, familiar install --gnome-rozsireni) / zadny (jen dock, aktivní okno\n"
-                            "neznámé). Změna platí po restartu daemonu; co je k dispozici, ukáže familiar doctor.")
+                            "neznámé) / win (Windows 10/11). Změna platí po restartu daemonu; co je k dispozici, ukáže familiar doctor.")
 
 # vzhled postavičky (familiar/vzhled.py): moderní styl a ostré škálování, stín, přechody; „pixel“ a false
 # = dnešní kreslení

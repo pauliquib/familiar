@@ -7,7 +7,11 @@
 #
 # Pořadí kroků: emitter v PATH dřív než hooky, při odinstalaci hooky jako první,
 # takže hook nikdy nevolá chybějící familiar-emit.
+# Windows: uv dává familiar.exe, familiarw.exe a familiar-emit.exe rovnou do ~/.local/bin (odkazy
+# netřeba); místo .desktop zástupce v nabídce Start a s --autostart ve složce Po spuštění.
 import datetime, json, os, shutil, subprocess, sys, uuid
+
+WIN = os.name == "nt"
 
 from familiar import __version__, paths
 
@@ -548,6 +552,12 @@ def _replaceable(link, name):
 
 def _links(run):
     """~/.local/bin/familiar a familiar-emit → nainstalované prostředí (atomicky, bez okna)."""
+    if WIN:
+        for name in ("familiar-emit", "familiar"):
+            if not shutil.which(name):
+                print(f"POZOR: {name} není v PATH ({paths.bin_dir()} chybí v proměnné Path?), "
+                      "hooky ho nenajdou")
+        return
     for name in ("familiar-emit", "familiar"):
         link = os.path.join(paths.bin_dir(), name)
         target = installed(name)
@@ -571,6 +581,79 @@ def _old_wrapper(run):
     path = os.path.join(paths.bin_dir(), "familiar-dock")
     if os.path.isfile(path) and not os.path.islink(path) and "familiar.dock" in (_read(path) or ""):
         run.remove(path, "odstraňuji starý spouštěč (nahrazuje ho `familiar run`)")
+
+
+def win_exe(gui=True):
+    """familiarw.exe (bez konzole) z ~/.local/bin, jinak familiar.exe, jinak None."""
+    for name in (("familiarw.exe",) if gui else ()) + ("familiar.exe",):
+        path = os.path.join(paths.bin_dir(), name)
+        if os.path.exists(path):
+            return path
+    found = shutil.which("familiarw" if gui else "familiar")
+    return found
+
+
+def _ps_quote(text):
+    return "'" + text.replace("'", "''") + "'"
+
+
+def lnk_cil(path):
+    """(cíl, argumenty) zástupce .lnk, nebo None."""
+    if not os.path.exists(path):
+        return None
+    ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)});"
+          "Write-Output $s.TargetPath; Write-Output $s.Arguments")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.splitlines() + ["", ""]
+    return lines[0].strip(), lines[1].strip()
+
+
+def _lnk(run, path, what):
+    """Zástupce Familiar (familiarw.exe run) v nabídce Start / Po spuštění."""
+    exe = win_exe()
+    if exe is None:
+        print(f"{what}: přeskočeno, familiarw.exe ani familiar.exe nenalezen")
+        return False
+    if lnk_cil(path) == (exe, "run"):
+        return False
+    run.say(f"{what}: {path}")
+    run.changes += 1
+    if run.dry:
+        return True
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ikona = os.path.join(paths.data_dir(), "familiar.ico")
+    ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({_ps_quote(path)});"
+          f"$s.TargetPath={_ps_quote(exe)};$s.Arguments='run';$s.WorkingDirectory={_ps_quote(paths.home())};"
+          "$s.Description='Pixelová postavička, která ukazuje, co dělá Claude Code';"
+          + (f"$s.IconLocation={_ps_quote(ikona)};" if os.path.exists(ikona) else "")
+          + "$s.Save()")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        print(f"POZOR: {what} se nepodařilo vytvořit: {r.stderr.strip()[:300]}")
+    return True
+
+
+def _win_ikona(run):
+    """familiar.ico pro zástupce z prvního snímku skinu (Qt umí zapsat ICO)."""
+    cil = os.path.join(paths.data_dir(), "familiar.ico")
+    if os.path.exists(cil) or run.dry:
+        return
+    try:
+        from PySide6.QtGui import QGuiApplication
+        from familiar import nabidka, skin as skins
+        app = QGuiApplication.instance() or QGuiApplication(["familiar"])
+        os.makedirs(paths.data_dir(), exist_ok=True)
+        pix = nabidka.ikona(skins.load(skins.DEFAULT)).pixmap(64, 64)
+        if not pix.isNull() and pix.save(cil, "ICO"):
+            run.say(f"ikona zástupce: {cil}")
+        del app
+    except Exception as e:      # ikona je jen ozdoba
+        print(f"ikona zástupce: přeskočeno ({type(e).__name__})")
 
 
 def desktop_text():
@@ -651,11 +734,18 @@ def install(dry=False, autostart=False, source=None, via=None, povoleni=None, ag
         if not gnome.nainstalovano():
             print("GNOME: postavičky na okně terminálu a přepínání do terminálu potřebují rozšíření "
                   "GNOME Shellu: familiar install --gnome-rozsireni (bez něj běží dock)")
-    run.write(paths.desktop_file(), desktop_text(), "spouštěč v nabídce")
+    if WIN:
+        _win_ikona(run)
+        _lnk(run, paths.start_menu_file(), "zástupce v nabídce Start")
+    else:
+        run.write(paths.desktop_file(), desktop_text(), "spouštěč v nabídce")
     from familiar import config
     config.migrate_file(run)        # starší config.toml převede (původní do zálohy)
     if autostart:
-        run.write(paths.autostart_file(), desktop_text(), "autostart")
+        if WIN:
+            _lnk(run, paths.autostart_file(), "autostart (složka Po spuštění)")
+        else:
+            run.write(paths.autostart_file(), desktop_text(), "autostart")
 
     record.update(version=__version__, autostart=autostart or bool(record.get("autostart")))
     if povoleni is not None:
@@ -708,8 +798,13 @@ def uninstall(dry=False, agents=None):
     if rules is not None and run.write(paths.kwinrules(), remove_rule(rules), "odebírám pravidlo KWinu"):
         _kwin_reconfigure(run)
     _gnome_odeber(run)
+    if WIN:
+        for path, what in ((paths.start_menu_file(), "odebírám zástupce v nabídce Start"),
+                           (paths.autostart_file(), "odebírám autostart")):
+            if os.path.exists(path):
+                run.remove(path, what)
     for path, what in ((paths.desktop_file(), "odebírám spouštěč"), (paths.autostart_file(), "odebírám autostart")):
-        if _is_our_desktop(path):
+        if not WIN and _is_our_desktop(path):
             run.remove(path, what)
     via = read_record().get("via") or "uv"
     run.remove(paths.install_record(), "odebírám záznam o instalaci", backup=False)

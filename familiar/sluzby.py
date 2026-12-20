@@ -31,7 +31,10 @@
 import logging, math, time
 
 from PySide6.QtCore import ClassInfo, QObject, QTimer, Slot
-from PySide6.QtDBus import QDBusConnection
+try:
+    from PySide6.QtDBus import QDBusConnection
+except ImportError:     # PySide6 bez QtDBus (Windows: aktivní okno čte backend win sám)
+    QDBusConnection = None
 
 from familiar import kwin, okna, sprites, stats, zvuky_prehled
 from familiar import upozorneni as upoz
@@ -73,6 +76,8 @@ class AktivniOkno(QObject):
         """Objekt na session sběrnici pro hlášení z KWin skriptu / rozšíření → jméno služby, nebo None."""
         if self.bus is not None:
             return self.bus.baseService()
+        if QDBusConnection is None:
+            return None
         bus = QDBusConnection.sessionBus()
         if not bus.isConnected() or not bus.registerObject(CESTA, self, QDBusConnection.ExportAllSlots):
             lg.warning("aktivní okno: objekt na D-Bus nejde zaregistrovat")

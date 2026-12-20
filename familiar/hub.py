@@ -58,8 +58,24 @@ TERMINALS = {"kitty", "konsole", "alacritty", "foot", "wezterm-gui", "ghostty", 
              "gnome-terminal-", "yakuake", "terminator", "tilix", "kgx", "ptyxis"}
 
 
+WIN = os.name == "nt"     # procesy přes Toolhelp (familiar/win.py) místo /proc
+if WIN:
+    from familiar import win as _win
+    TERMINALS = TERMINALS | _win.TERMINALY
+AGENT_JMENA = ("claude", "node") if WIN else ("claude",)    # Windows: claude.exe, nebo node (npm)
+
+
+def pids():
+    """pid všech procesů."""
+    if WIN:
+        return _win.pids()
+    return [int(n) for n in os.listdir("/proc") if n.isdigit()]
+
+
 def _stat(pid):
     """(jméno procesu, pid rodiče), nebo None."""
+    if WIN:
+        return _win.stat(pid)
     try:
         with open(f"/proc/{pid}/stat") as f:
             head, _, rest = f.read().rpartition(")")
@@ -81,7 +97,10 @@ def find_terminal(pid, depth=10, terminals=TERMINALS):
 
 
 def tty_of(pid):
-    """Číslo terminálu (tty) procesu, nebo 0. Stejné tty = stejné okno terminálu."""
+    """Číslo terminálu (tty) procesu, nebo 0. Stejné tty = stejné okno terminálu.
+    Windows: pid skořápky přímo pod terminálem (záložka/panel)."""
+    if WIN:
+        return _win.tty_of(pid, TERMINALS)
     try:
         with open(f"/proc/{pid}/stat") as f:
             rest = f.read().rpartition(")")[2].split()
@@ -92,6 +111,9 @@ def tty_of(pid):
 
 def pid_alive(pid, source=None):
     """Žije proces agenta? Claude Code podle jména procesu, Gemini/Codex (node, codex) jen podle pid."""
+    if WIN:
+        st = _win.stat(pid) if _win.bezi(pid) else None
+        return st is not None and (source not in (None, SOURCE) or st[0] in AGENT_JMENA)
     try:
         with open(f"/proc/{pid}/comm") as f:
             return source not in (None, SOURCE) or f.read().strip() == "claude"
@@ -463,7 +485,7 @@ class Hub:
         terminaly = set(self.cfg["okno"]["terminaly"])
         claimed = {f.tty for f in self.fams.values() if f.tty}
         added = 0
-        for pid in sorted((int(n) for n in os.listdir("/proc") if n.isdigit()), reverse=True):
+        for pid in sorted(pids(), reverse=True):
             if pid in self.fams or not pid_alive(pid, SOURCE):
                 continue
             if find_terminal(pid, terminals=terminaly) is None:

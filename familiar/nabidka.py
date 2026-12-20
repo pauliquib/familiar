@@ -440,6 +440,9 @@ class Ovladani(QObject):
             self.tray = QSystemTrayIcon(self)
             self.tray.setContextMenu(self.tray_menu)
             self.tray.activated.connect(self._klik)
+            if not self.demo:
+                from familiar import upozorneni
+                upozorneni.TRAY = self.tray     # Windows: oznámení jako zprávy této ikony
             lg.info("ikona v liště")
         if self.tray is None:
             return

@@ -4,9 +4,12 @@ import json, logging, os, re, shutil, socket, statistics, subprocess, sys, tempf
 import familiar
 from familiar import config, install, log, okna, paths, skin
 
-EMIT_RUNS = 40
+EMIT_RUNS = 15 if os.name == "nt" else 40
 EMIT_WARMUP = 3     # první běhy po pauze (studená cache, úsporný stav CPU, kompilace .pyc) se nepočítají
 EMIT_LIMIT_MS = 30  # platí pro p90: maximum z pár desítek běhů měří hlavně zátěž systému, ne emitter
+WIN = os.name == "nt"
+if WIN:     # start procesu (spouštěč .exe + python se site) je na Windows řádově dražší
+    EMIT_LIMIT_MS = 200
 HOOK_JSON = json.dumps({"hook_event_name": "PreToolUse", "session_id": "doctor", "cwd": "/tmp",
                         "tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "ls"}})
 
@@ -24,14 +27,48 @@ def _datagram_error(data):
     try:
         msg = json.loads(data)
         raw = msg["raw"]
-        ok = (msg["v"] == 1 and msg["source"] == "claude-code" and msg["pid"] == os.getpid()
+        ok = (msg["v"] == 1 and msg["source"] == "claude-code" and (WIN or msg["pid"] == os.getpid())
               and raw["tool_use_id"] == "t1" and raw["command"] == "ls" and raw["hook_event_name"] == "PreToolUse")
     except (ValueError, KeyError, TypeError):
         ok = False
     return None if ok else f"datagram s nečekaným obsahem: {data[:200]!r}"
 
 
+def _measure_win(cmd, runs, warmup, stdin=b"", check=None):
+    """Windows: emitter pošle UDP na port ze souboru v %LOCALAPPDATA% (zde dočasném)."""
+    from familiar import win
+    with tempfile.TemporaryDirectory(prefix="fam") as d:
+        env = dict(os.environ, LOCALAPPDATA=d)
+        times = []
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+            os.makedirs(os.path.join(d, "familiar", "run"))
+            token = win.novy_token()
+            win.zapis_port(os.path.join(d, "familiar", "run", "familiar.port"), s.getsockname()[1], token)
+            s.settimeout(2)
+            for i in range(warmup + runs):
+                t = time.perf_counter()
+                r = subprocess.run(cmd, input=stdin, env=env, capture_output=True, timeout=10)
+                if i >= warmup:
+                    times.append((time.perf_counter() - t) * 1000)
+                if r.returncode != 0 or r.stdout:
+                    return times, f"návratový kód {r.returncode}, stdout {len(r.stdout)} B"
+                if check is not None:
+                    try:
+                        data = s.recv(65536)
+                        pre = token.encode() + bytes([10])
+                        data = data[len(pre):] if data.startswith(pre) else b"(bez tokenu)"
+                    except (TimeoutError, ConnectionResetError):
+                        data = None
+                    err = check(data)
+                    if err:
+                        return times, err
+    return times, None
+
+
 def _measure(cmd, runs, warmup, stdin=b"", check=None):
+    if WIN:
+        return _measure_win(cmd, runs, warmup, stdin, check)
     with tempfile.TemporaryDirectory(prefix="fam", dir="/tmp") as d:   # krátká cesta socketu
         env = dict(os.environ, XDG_RUNTIME_DIR=d)
         times = []
@@ -151,7 +188,12 @@ def checks():
                 "nahrán (režim perch)" if reply == "(true,)" else f"nenahrán, ač je daemon v režimu {mode or 'perch'}")
         add(install.has_rule(install._read(paths.kwinrules())), "pravidlo KWinu", paths.kwinrules())
 
-    add(os.path.exists(paths.desktop_file()), "spouštěč v nabídce", paths.desktop_file())
+    if WIN:
+        add(os.path.exists(paths.start_menu_file()), "zástupce v nabídce Start", paths.start_menu_file())
+        if os.path.exists(paths.autostart_file()):
+            add(True, "autostart", paths.autostart_file())
+    else:
+        add(os.path.exists(paths.desktop_file()), "spouštěč v nabídce", paths.desktop_file())
 
     if cfg.errors:
         add(False, "konfigurace", f"{len(cfg.errors)} chyb (familiar config --check): {cfg.errors[0]}")
@@ -266,6 +308,8 @@ SNW = ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.freedeskt
 def tray(pid):
     """(ok, podrobnost): je systémový tray (StatusNotifierWatcher) a registroval do něj běžící daemon ikonu?
     Bez traye mimo KDE to není chyba, nabídka je i na postavičce (pravé tlačítko)."""
+    if WIN:     # oznamovací oblast hlavního panelu je vždy; ikonu tam daemon přidá při startu
+        return True, "oznamovací oblast Windows" + ("" if pid is None else ", ikona daemonu (Qt)")
     host = install.dbus(*SNW, "IsStatusNotifierHostRegistered")
     if host != "(<true>,)":
         kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "")

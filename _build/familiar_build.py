@@ -52,7 +52,8 @@ except BaseException:
     sys.exit(0)
 main(ppid)
 """
-LAUNCHERS = {"familiar-emit": EMIT_LAUNCHER}    # nahrazují stejnojmenné [project.scripts]
+# Windows: skript pro sh tam spustit nejde; familiar-emit je obyčejný console script (.exe od uv/pip)
+LAUNCHERS = {} if os.name == "nt" else {"familiar-emit": EMIT_LAUNCHER}    # nahrazují stejnojmenné [project.scripts]
 
 
 def _project():
@@ -103,10 +104,11 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     dist = _dist(proj)
     info = f"{dist}.dist-info"
     scripts = "".join(f"{k} = {v}\n" for k, v in proj.get("scripts", {}).items() if k not in LAUNCHERS)
+    gui = "".join(f"{k} = {v}\n" for k, v in proj.get("gui-scripts", {}).items())
     extra = {
         f"{info}/METADATA": _metadata(proj),
         f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: familiar_build\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-        f"{info}/entry_points.txt": "[console_scripts]\n" + scripts,
+        f"{info}/entry_points.txt": "[console_scripts]\n" + scripts + ("\n[gui_scripts]\n" + gui if gui else ""),
     }
     name = f"{dist}-py3-none-any.whl"
     record = []

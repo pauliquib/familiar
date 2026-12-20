@@ -11,7 +11,16 @@
 # (samostatný, výslovně zapínaný hook PermissionRequest), viz docs/povoleni.md.
 # Spouští se jako příkaz `familiar-emit` (spouštěč z _build/familiar_build.py, python -I -S)
 # i přímo jako skript. Bez site se nenačte ani `os`: proto `posix` (o ~3 ms méně).
-import posix, sys, time
+# Windows: místo posix modul nt, datagram UDP na 127.0.0.1 s tokenem ze souboru daemonu
+# (%LOCALAPPDATA%/familiar/run/familiar.port) a pid agenta dohledaný nad skořápkami (familiar/win.py).
+import sys, time
+
+try:
+    import posix
+    WIN = False
+except ImportError:     # Windows
+    import nt as posix
+    WIN = True
 
 try:    # jen C části: `import json` (kvůli re) a `import socket` (kvůli enum) stojí ~12 ms na hook
     from _json import encode_basestring_ascii as _quote, make_scanner as _make_scanner, scanstring
@@ -47,6 +56,9 @@ FALLBACK = "/tmp/familiar-{uid}"   # bez XDG_RUNTIME_DIR (stejně v paths.py)
 def sock_path():
     """Socket daemonu; bez XDG_RUNTIME_DIR soukromý /tmp/familiar-<uid> (stejně jako paths.py).
     None, když ten adresář není náš a jen pro nás (jinak by zprávy mohl číst někdo cizí)."""
+    if WIN:
+        base = _env("LOCALAPPDATA") or ((_env("USERPROFILE") or "") + r"\AppData\Local")
+        return base + r"\familiar\run\familiar.port"
     d = _env("XDG_RUNTIME_DIR")
     if not d or not d.startswith("/"):
         d = FALLBACK.format(uid=posix.getuid())
@@ -61,8 +73,19 @@ def _env(name):
     os = sys.modules.get("os")
     if os is not None:
         return os.environ.get(name)
+    if WIN:     # nt.environ má klíče str (velkými písmeny)
+        return posix.environ.get(name.upper())
     v = posix.environ.get(name.encode())
     return None if v is None else v.decode(sys.getfilesystemencoding(), "surrogateescape")
+
+
+def _readinto(fd, buf):
+    """posix.readv(fd, [buf]); Windows readv nemá."""
+    if not WIN:
+        return posix.readv(fd, [buf])
+    data = posix.read(fd, len(buf))
+    buf[:len(data)] = data
+    return len(data)
 
 
 class _NoJsonImport:
@@ -156,7 +179,7 @@ def read_hook(fd=0):
     EPIPE), ale parsuje se jen začátek a konec: tool_response se nepotřebuje."""
     buf, head = bytearray(LIMIT), bytearray()
     while len(head) < LIMIT:
-        got = posix.readv(fd, [buf])
+        got = _readinto(fd, buf)
         if not got:
             break
         head += memoryview(buf)[:got]
@@ -203,7 +226,7 @@ def _drain(fd, buf):
                 except (AttributeError, OSError):
                     posix.close(null)       # splice nejde: jen čtení
                     null = None
-            got = posix.readv(fd, [bufs[k]])
+            got = _readinto(fd, bufs[k])
             if not got:
                 break
             lens[k], k, reads = got, k ^ 1, reads + 1
@@ -248,7 +271,7 @@ def _emit(ppid=None):
     if not keep and isinstance(ti, dict):   # bublina s činností: jméno souboru bez cesty, začátek vzoru hledání
         f = ti.get("file_path") or ti.get("notebook_path")
         if isinstance(f, str) and f:
-            raw["file"] = f.rstrip("/").rpartition("/")[2][:80]
+            raw["file"] = f.replace("\\", "/").rstrip("/").rpartition("/")[2][:80]
         pat = ti.get("pattern")
         if isinstance(pat, str) and pat:
             raw["pattern"] = " ".join(pat.split())[:40]
@@ -261,7 +284,9 @@ def _emit(ppid=None):
     if isinstance(raw.get("background_tasks"), list):
         raw["background_tasks"] = [{}] * len(raw["background_tasks"])   # stačí počet
     pid = _pid(ppid)    # proces agenta, hook ho spouští přímo (u spouštěče rodič sh)
-    if keep:
+    if WIN:
+        pid = _win_agent(pid)
+    elif keep:
         pid = _skip_shell(pid)
     msg = {
         "v": 1,
@@ -278,6 +303,8 @@ def _send(msg):
     path = sock_path()
     if path is None:
         return
+    if WIN:
+        return _send_udp(path, msg)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     s.setblocking(False)    # plná fronta (daemon visí) → EAGAIN, zpráva se zahodí
     try:
@@ -286,6 +313,36 @@ def _send(msg):
         pass  # daemon neběží nebo nestíhá
     finally:
         s.close()
+
+
+def _send_udp(path, msg):
+    """Windows: datagram "token\n{json}" na port daemonu (soubor port + token)."""
+    try:
+        fd = posix.open(path, posix.O_RDONLY)
+        try:
+            port, token = posix.read(fd, 256).decode().split()[:2]
+        finally:
+            posix.close(fd)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except (OSError, ValueError):
+        return      # daemon neběží
+    try:
+        s.setblocking(False)
+        s.sendto(token.encode() + b"\n" + dumps(msg).encode(), ("127.0.0.1", int(port)))
+    except (OSError, ValueError):
+        pass
+    finally:
+        s.close()
+
+
+def _win_agent(pid):
+    """Windows: hook spouští Claude Code přes skořápku (Git Bash, cmd) a spouštěč .exe;
+    postavička patří procesu agenta nad nimi."""
+    try:
+        from familiar import win
+        return win.agent_pid(pid)
+    except Exception:
+        return pid
 
 
 def _codex_notify(n):
@@ -339,7 +396,7 @@ def discard(fd=0):
     """Dočte zbytek stdin naprázdno: Claude Code zapisující do hooku nesmí dostat EPIPE."""
     try:
         buf = bytearray(1 << 18)
-        while posix.readv(fd, [buf]):
+        while _readinto(fd, buf):
             pass
     except Exception:
         pass

@@ -21,11 +21,21 @@
 # proto se Notify volá přes metaobjekt QDBusInterface z introspekce serveru: Plasma má
 # u hints anotaci QVariantMap, takže metoda je typovaná a Q_ARG("uint") projde. Server
 # bez anotace (GNOME, dunst) → záloha `gdbus call` (glib2, typy podle introspekce).
+#
+# Windows: notifikace jako zpráva ikony v liště (QSystemTrayIcon.showMessage → oznámení Windows),
+# ikonu dodá nabidka.py (TRAY); klik na oznámení = akce default (přepnout do terminálu).
+# Zvuky přes QSoundEffect (PySide6-Addons), jinak winsound (bez hlasitosti).
 import html, logging, os, re, shutil, subprocess, time
 from collections import deque
 
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QObject, QProcess, Qt, QTimer, SLOT, Signal, Slot
-from PySide6.QtDBus import QDBusArgument, QDBusConnection, QDBusInterface
+try:
+    from PySide6.QtDBus import QDBusArgument, QDBusConnection, QDBusInterface
+except ImportError:     # PySide6 bez QtDBus (Windows)
+    QDBusArgument = QDBusConnection = QDBusInterface = None
+
+WIN = os.name == "nt"
+TRAY = None         # Windows: QSystemTrayIcon z nabidka.Ovladani (notifikace jako jeho zprávy)
 
 from familiar import config, zvuky_prehled
 
@@ -210,6 +220,48 @@ def prikaz_gdbus(args):
             _gv(name), str(rid), _gv(icon), _gv(summary), _gv(body), _gv(actions), "{" + hv + "}", str(timeout)]
 
 
+class NotifikaceWin(QObject):
+    """Windows: stejné rozhraní jako Notifikace, zprávy ikony v liště (oznámení Windows).
+    Zobrazená je vždy jen poslední zpráva; klik na ni = akce default u jejího id."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.na_akci = self.na_zavreni = None
+        self._id, self._posledni, self._tray = 0, 0, None
+
+    def _pripoj(self):
+        if TRAY is not None and TRAY is not self._tray:
+            self._tray = TRAY
+            TRAY.messageClicked.connect(self._klik)
+        return self._tray
+
+    def _klik(self):
+        if self.na_akci and self._posledni:
+            self.na_akci(self._posledni, "default")
+
+    def zobraz(self, args):
+        from PySide6.QtGui import QIcon
+        from PySide6.QtWidgets import QSystemTrayIcon
+        tray = self._pripoj()
+        if tray is None or not tray.isVisible():
+            lg.info("ikona v liště není, oznámení nejde zobrazit")
+            return 0
+        name, rid, icon, summary, body, actions, hints, timeout = args
+        ikona = QIcon(icon) if icon and os.path.exists(icon) else QIcon()
+        ms = 10000 if timeout is None or timeout <= 0 else int(timeout)
+        if ikona.isNull():
+            tray.showMessage(summary, html.unescape(body), QSystemTrayIcon.Information, ms)
+        else:
+            tray.showMessage(summary, html.unescape(body), ikona, ms)
+        self._id += 1
+        self._posledni = self._id
+        return self._id
+
+    def zavri(self, nid):
+        if nid and nid == self._posledni:
+            self._posledni = 0      # oznámení Windows zavřít nejde; klik na něj už nic neudělá
+
+
 class Notifikace(QObject):
     """Tenká vrstva nad org.freedesktop.Notifications. Callbacky na_akci(id, klíč)
     a na_zavreni(id) volá pro všechny notifikace na sběrnici; filtruje volající."""
@@ -312,9 +364,11 @@ def _qt_zvuk():
 
 
 def zpusob_prehravani():
-    """'qt', 'pw-play', 'paplay', nebo None."""
+    """'qt', 'pw-play', 'paplay', 'winsound' (Windows), nebo None."""
     if _qt_zvuk() is not None:
         return "qt"
+    if WIN:
+        return "winsound"
     for prog in ("pw-play", "paplay"):
         if shutil.which(prog):
             return prog
@@ -348,6 +402,13 @@ class Prehravac(QObject):
             return False
         if self.zpusob == "qt":
             return self._qt(cesta, hlasitost)
+        if self.zpusob == "winsound":
+            import winsound     # asynchronně, nový zvuk přeruší předchozí; hlasitost neumí
+            try:
+                winsound.PlaySound(cesta, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            except RuntimeError:
+                return False
+            return True
         if self._proc is not None and self._proc.state() != QProcess.NotRunning:
             self._proc.kill()
         p = self._proc = QProcess(self)
@@ -391,7 +452,7 @@ class Upozorneni(QObject):
     def __init__(self, cfg=None, parent=None, dbus=None, prehravac=None, cas=time.time):
         super().__init__(parent)
         self.nast = nastaveni(cfg)
-        self.dbus = dbus if dbus is not None else Notifikace(self)
+        self.dbus = dbus if dbus is not None else (NotifikaceWin(self) if WIN else Notifikace(self))
         self.dbus.na_akci, self.dbus.na_zavreni = self._akce, self._zavreno
         self.prehravac = prehravac if prehravac is not None else Prehravac(self)
         self.cas = cas

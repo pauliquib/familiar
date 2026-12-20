@@ -13,11 +13,16 @@ requires-python = ">=3.11"
 license = "MIT AND CC-BY-4.0"
 license-files = ["LICENSE", "LICENSES/CC-BY-4.0.txt"]
 # PySide6-Essentials stačí (QtWidgets, QtGui, QtDBus); celé PySide6 ji obsahuje
-dependencies = ["PySide6-Essentials>=6.5", "tomlkit>=0.12"]
+# Windows: i PySide6-Addons kvůli QtMultimedia (QSoundEffect: zvuky s hlasitostí a hlasem okna)
+dependencies = ["PySide6-Essentials>=6.5", "tomlkit>=0.12", "PySide6-Addons>=6.5; sys_platform == 'win32'"]
 
 [project.scripts]
 familiar = "familiar.cli:main"
 familiar-emit = "familiar.emit:main"
+
+[project.gui-scripts]
+# Windows: spouštěč bez okna konzole (nabídka Start, Po spuštění); jinde stejný jako familiar
+familiarw = "familiar.cli:main_gui"
 
 [tool.uv]
 # uv by jinak znovu použil sestavený wheel, dokud se nezmění pyproject.toml

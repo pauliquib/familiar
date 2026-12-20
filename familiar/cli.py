@@ -93,7 +93,7 @@ def najdi_claude():
     tty = hub.tty_of(os.getpid())
     if not tty:
         return None
-    for n in sorted((int(n) for n in os.listdir("/proc") if n.isdigit()), reverse=True):
+    for n in sorted(hub.pids(), reverse=True):
         st = hub._stat(n)
         if st is not None and st[0] == "claude" and hub.tty_of(n) == tty:
             return n
@@ -105,7 +105,8 @@ def cmd_titulek(args):
     styl; běžící daemon změnu převezme do půl sekundy."""
     from familiar import config, titulek
     if args.pid is not None:
-        if args.pid <= 0 or not os.path.isdir(f"/proc/{args.pid}"):
+        from familiar import hub
+        if args.pid <= 0 or hub._stat(args.pid) is None:
             sys.exit(f"CHYBA: proces {args.pid} neběží")
         pid = args.pid
     else:
@@ -252,6 +253,10 @@ def _prehraj_cli(cesta, hlasitost):
         if shutil.which(prog):
             return subprocess.call(upozorneni.prikaz_prehrani(prog, cesta, hlasitost)) == 0
     if upozorneni._qt_zvuk() is None:
+        if os.name == "nt":
+            import winsound
+            winsound.PlaySound(cesta, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+            return True
         return False
     from PySide6.QtCore import QCoreApplication, QUrl
     app = QCoreApplication.instance() or QCoreApplication([])
@@ -321,15 +326,61 @@ def cmd_upgrade(args):
     src = rec.get("source")
     if not src:
         sys.exit("CHYBA: neznám zdroj instalace, spusť install.sh z repozitáře")
-    script = os.path.join(src, "install.sh")
+    script = os.path.join(src, "install.ps1" if os.name == "nt" else "install.sh")
     if not os.path.exists(script):
         sys.exit(f"CHYBA: {script} neexistuje (je připojený disk s repozitářem?)")
-    cmd = ["sh", script] + (["--autostart"] if rec.get("autostart") else [])
+    if os.name == "nt":
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] \
+            + (["-Autostart"] if rec.get("autostart") else [])
+    else:
+        cmd = ["sh", script] + (["--autostart"] if rec.get("autostart") else [])
     print(" ".join(cmd), flush=True)
     code = subprocess.call(cmd)
     if code == 0 and paths.daemon_pid() is not None:
         print("daemon běží se starou verzí: familiar stop && familiar run")
     return code
+
+
+def _stop_win(pid):
+    """Windows: datagram STOP s tokenem (daemon skončí čistě), po 5 s TerminateProcess."""
+    import socket
+    from familiar import win
+    from familiar.dock import STOP
+    pt = win.cti_port(paths.sock())
+    if pt is not None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(pt[1].encode() + b"\n" + STOP, ("127.0.0.1", pt[0]))
+    for _ in range(50):
+        time.sleep(0.1)
+        if paths.daemon_pid() is None:
+            print(f"familiar (pid {pid}) ukončen")
+            return 0
+    os.kill(pid, signal.SIGTERM)    # na Windows TerminateProcess
+    time.sleep(0.5)
+    if paths.daemon_pid() is None:
+        print(f"familiar (pid {pid}) ukončen násilím (nereagoval do 5 s)")
+        return 0
+    sys.exit(f"CHYBA: familiar (pid {pid}) neskončil")
+
+
+def cmd_run_pozadi(args):
+    """Windows: spustí daemon na pozadí bez konzole (familiarw.exe run, odpojený proces)."""
+    from familiar import install
+    if paths.daemon_pid() is not None:
+        print("familiar už běží")
+        return 0
+    exe = install.win_exe() if os.name == "nt" else None
+    cmd = [exe, "run"] if exe else [sys.executable, "-m", "familiar", "run"]
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0    # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    subprocess.Popen(cmd, cwd=paths.home(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True,
+                     start_new_session=os.name != "nt")
+    for _ in range(100):
+        time.sleep(0.1)
+        if paths.daemon_pid() is not None:
+            print("familiar běží na pozadí")
+            return 0
+    sys.exit(f"CHYBA: daemon se nespustil do 10 s, podívej se do logu ({paths.data_dir()})")
 
 
 def cmd_stop(args):
@@ -339,6 +390,8 @@ def cmd_stop(args):
         return 0
     if pid == 0:
         sys.exit("CHYBA: daemon běží, ale nezapsal pid (starší verze), ukonči ho ručně")
+    if os.name == "nt":
+        return _stop_win(pid)
     os.kill(pid, signal.SIGTERM)
     for _ in range(50):     # nejvýš 5 s
         time.sleep(0.1)
@@ -449,7 +502,16 @@ def parser():
 
     p = sub.add_parser("stop", help="ukončit běžící daemon")
     p.set_defaults(func=cmd_stop)
+    p = sub.add_parser("start", help="spustit daemon na pozadí (bez konzole)")
+    p.set_defaults(func=cmd_run_pozadi)
     return ap
+
+
+def main_gui(argv=None):
+    """familiarw.exe (Windows, bez konzole): bez stdout/stderr by print spadl, výstup jde do nikam."""
+    if sys.stdout is None or sys.stderr is None:
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    return main(argv)
 
 
 def main(argv=None):

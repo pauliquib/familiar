@@ -29,10 +29,18 @@
 # perch.js; bublina, měřič i pomocníci jdou s postavičkou. Události myši → pohyb.Gesta →
 # Hub.reaguj. Levý klik v perch podle [mys] klik, prostřední vždy šťouchne; v docku klik
 # šťouchne, tažení přesouvá okno (startSystemMove až po pohybu), dvojklik otevře panel.
-import argparse, fcntl, glob, json, logging, os, signal, socket, sys, time
+import argparse, glob, json, logging, os, signal, socket, sys, time
+
+try:
+    import fcntl
+except ImportError:     # Windows: zámek je mutex (familiar/win.py)
+    fcntl = None
 
 from PySide6.QtCore import ClassInfo, QEvent, QObject, QPoint, QPointF, QRect, QSocketNotifier, Qt, QTimer, Slot
-from PySide6.QtDBus import QDBusConnection
+try:
+    from PySide6.QtDBus import QDBusConnection
+except ImportError:     # PySide6 bez QtDBus (Windows): zprávy perch.js jdou jen místně
+    QDBusConnection = None
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QRegion, qRgba
 from PySide6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
 
@@ -1059,6 +1067,8 @@ class PerchZpravy(QObject):
 
     def spust(self):
         """Zaregistruje objekt na session sběrnici → {sluzba, cesta, rozhrani} pro perch.js, nebo None."""
+        if QDBusConnection is None:
+            return None
         bus = QDBusConnection.sessionBus()
         if not bus.isConnected() or not bus.registerObject(self.CESTA, self, QDBusConnection.ExportAllSlots):
             lg.warning("zprávy z perch.js: objekt na D-Bus nejde zaregistrovat, procházky bez meze titulku")
@@ -1174,9 +1184,64 @@ class Povolovani:
             srv.deleteLater()
 
 
+STOP = b"STOP"      # Windows: `familiar stop` pošle tento datagram (signál jiného procesu tam nejde)
+
+
+def listen_win(hub, parent):
+    """Windows: UDP na 127.0.0.1 (náhodný port) s tajným tokenem; port a token jdou do souboru
+    v %LOCALAPPDATA%, který čte jen tento uživatel. Druhý daemon odmítne pojmenovaný mutex."""
+    from familiar import win
+    try:
+        paths.secure_runtime_dir()
+    except OSError as e:
+        sys.exit(f"familiar: {e}")
+    if not win.zamkni():
+        sys.exit("familiar už běží")
+    with open(paths.lock(), "w") as f:
+        f.write(f"{os.getpid()}\n")
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    except OSError:
+        pass
+    s.bind(("127.0.0.1", 0))
+    s.setblocking(False)
+    token = win.novy_token()
+    win.zapis_port(paths.sock(), s.getsockname()[1], token)
+    prefix = token.encode() + b"\n"
+
+    def readable():
+        while True:
+            try:
+                data = s.recv(65536)
+            except BlockingIOError:
+                return
+            except ConnectionResetError:    # Windows hlásí ICMP z dřívějšího sendto, socket žije
+                continue
+            except OSError:
+                lg.exception("čtení socketu selhalo")
+                return
+            if not data.startswith(prefix):
+                continue        # cizí datagram (jiný proces bez tokenu)
+            data = data[len(prefix):]
+            if data == STOP:
+                lg.info("požadavek na ukončení (familiar stop)")
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+                return
+            hub.handle(data)
+
+    notifier = QSocketNotifier(s.fileno(), QSocketNotifier.Read, parent)
+    notifier.activated.connect(readable)
+    return s, None, notifier
+
+
 def listen(hub, parent):
     """Naváže socket pro emitter; druhý běžící daemon odmítne. Do zámku zapíše své pid
     (podle něj ho najde `familiar stop`). Bez XDG_RUNTIME_DIR v soukromém /tmp/familiar-<uid>."""
+    if fcntl is None:
+        return listen_win(hub, parent)
     try:
         paths.secure_runtime_dir()
     except OSError as e:
@@ -1475,6 +1540,11 @@ def run(args):
             views.quit()
         if povol is not None:
             povol.close()
+        if sock is not None and fcntl is None:      # Windows: emitter už nemá kam posílat
+            try:
+                os.unlink(paths.sock())
+            except OSError:
+                pass
         lg.info("konec familiar (%s), kód %s", stop["why"] or "konec smyčky", code)
     sys.exit(code)
 

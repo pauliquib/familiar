@@ -8,7 +8,10 @@
 # Skripty s parametry (jméno služby, pid) se generují do $XDG_RUNTIME_DIR.
 import json, os
 
-from PySide6.QtDBus import QDBusConnection, QDBusInterface
+try:
+    from PySide6.QtDBus import QDBusConnection, QDBusInterface
+except ImportError:     # PySide6 bez QtDBus (Windows): KWin tam není
+    QDBusConnection = QDBusInterface = None
 
 from familiar import paths
 
@@ -46,6 +49,8 @@ function aktivuj(w) {       // jako klik na postavičku v perch.js
 
 
 def _scripting():
+    if QDBusConnection is None:
+        return None
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
         return None

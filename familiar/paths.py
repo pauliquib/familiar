@@ -1,14 +1,25 @@
 # Cesty familiara odvozené z HOME a XDG_* (při každém volání, kvůli testům s dočasným HOME)
 # a stav běžícího daemonu podle zámku. Bez Qt.
-import fcntl, os, stat
+# Windows: rozvržení jako na Linuxu, ale pod %USERPROFILE% (~/.config, ~/.local/share …),
+# runtime (port pro emitter, pid daemonu) v %LOCALAPPDATA%/familiar/run, zámek = mutex (win.py).
+import os, stat
+
+try:
+    import fcntl
+except ImportError:     # Windows
+    fcntl = None
+
+WIN = os.name == "nt"
 
 
 def home():
+    if WIN:     # HOME z Git Bash (/c/Users/…) nesmí rozdělit cesty mezi procesy
+        return os.environ.get("USERPROFILE") or os.path.expanduser("~")
     return os.environ.get("HOME") or os.path.expanduser("~")
 
 
 def _xdg(var, default):
-    return os.environ.get(var) or os.path.join(home(), default)
+    return os.path.normpath(os.environ.get(var) or os.path.join(home(), default))
 
 
 def config_home():
@@ -22,8 +33,15 @@ def data_home():
 FALLBACK = "/tmp/familiar-{uid}"   # bez XDG_RUNTIME_DIR (stejně v emit.py)
 
 
+def win_runtime_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(home(), "AppData", "Local")
+    return os.path.join(base, "familiar", "run")
+
+
 def runtime_dir():
     """$XDG_RUNTIME_DIR; bez něj (i prázdného) soukromý /tmp/familiar-<uid>, jako emit.sock_path()."""
+    if WIN:
+        return win_runtime_dir()
     d = os.environ.get("XDG_RUNTIME_DIR")
     return d if d and os.path.isabs(d) else FALLBACK.format(uid=os.getuid())
 
@@ -37,6 +55,9 @@ def secure_runtime_dir():
     """Adresář pro socket a zámek daemonu; náhradní /tmp/familiar-<uid> založí s právy 0700.
     OSError, když patří někomu jinému nebo je přístupný ostatním."""
     d = runtime_dir()
+    if WIN:     # %LOCALAPPDATA% je jen pro tohoto uživatele (ACL profilu)
+        os.makedirs(d, exist_ok=True)
+        return d
     if d == FALLBACK.format(uid=os.getuid()):
         try:
             os.mkdir(d, 0o700)
@@ -48,7 +69,8 @@ def secure_runtime_dir():
 
 
 def sock():
-    return os.path.join(runtime_dir(), "familiar.sock")
+    """Unix socket daemonu; na Windows soubor s portem UDP a tokenem (win.zapis_port)."""
+    return os.path.join(runtime_dir(), "familiar.port" if WIN else "familiar.sock")
 
 
 def lock():
@@ -104,7 +126,20 @@ def desktop_file():
 
 
 def autostart_file():
+    if WIN:
+        return os.path.join(_win_programs(), "Startup", "Familiar.lnk")
     return os.path.join(config_home(), "autostart", "familiar.desktop")
+
+
+def _win_programs():
+    """%APPDATA%/Microsoft/Windows/Start Menu/Programs"""
+    base = os.environ.get("APPDATA") or os.path.join(home(), "AppData", "Roaming")
+    return os.path.join(base, "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def start_menu_file():
+    """Zástupce v nabídce Start (Windows)."""
+    return os.path.join(_win_programs(), "Familiar.lnk")
 
 
 def install_record():
@@ -114,7 +149,16 @@ def install_record():
 def daemon_pid():
     """PID běžícího daemonu, 0 = běží bez zapsaného pid (starší verze), None = neběží.
 
-    Daemon drží na zámku flock a má v něm své pid."""
+    Daemon drží na zámku flock a má v něm své pid (Windows: pojmenovaný mutex, pid v souboru)."""
+    if WIN:
+        from familiar import win
+        if not win.zamceno():
+            return None
+        try:
+            with open(lock()) as f:
+                return int(f.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0
     try:
         if runtime_dir() != os.environ.get("XDG_RUNTIME_DIR") and not _private(runtime_dir()):
             return None     # cizí náhradní adresář: pid v něm nevěřit
