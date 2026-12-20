@@ -515,6 +515,10 @@ def main_gui(argv=None):
 
 
 def main(argv=None):
+    if os.name == "nt":     # přesměrovaný výstup má kódování cp1250, znaky jako „→“ by shodily výpis
+        for s in (sys.stdout, sys.stderr):
+            if hasattr(s, "reconfigure"):
+                s.reconfigure(errors="replace")
     ap = parser()
     args, rest = ap.parse_known_args(argv)
     if getattr(args, "func", None) is cmd_tune:

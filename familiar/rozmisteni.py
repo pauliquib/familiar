@@ -6,6 +6,8 @@
 # Okna jsou slovníky se stejnými klíči jako okna KWinu, se kterými pracuje perch.js:
 #   resourceClass, caption, pid, normalWindow, dialog, minimized, hidden, deleted,
 #   desktops, onAllDesktops, activities, frameGeometry, clientGeometry, internalId
+# a navíc volitelné volno = (x1, x2): část lišty bez záložek (Windows Terminal); postavička i okno
+# titulku se drží v ní a původní text lišty (je v záložce) se nezakrývá.
 # (geometrie = {"x", "y", "width", "height"}). Okna postaviček a bublin mají resourceClass
 # "familiar" a titulek s polohou (protokol popsaný v perch.js a dock.Perch). Plocha dodá
 # seznam oken, pořadí vrstvení (zdola nahoru), pracovní oblast obrazovky a provede přesun,
@@ -132,6 +134,9 @@ def walk_limit(term, c, x, width, left, bar=None, gap=0):
         f = term["frameGeometry"]
         n, tw = 1, bar["width"] + 2 * (gap or 0)
         mid = bar["x"] + bar["width"] / 2 if "x" in bar else f["x"] + f["width"] / 2
+    elif term.get("volno"):     # lišta se záložkami: procházka až k jejich konci
+        a, b = term["volno"]
+        return max(0, math.floor((b - (x + width)) if left else (x - a - (gap or 0))))
     if left:
         lim = ((mid - tw / 2) if n else c["x"] + c["width"]) - (x + width)
     else:
@@ -307,12 +312,17 @@ class Rozmisteni:
                 c = term["clientGeometry"]
                 x = c["x"] + info["offset"] + k * (g["width"] + info["gap"]) if info["left"] \
                     else c["x"] + c["width"] - info["offset"] - (k + 1) * (g["width"] + info["gap"])
+                if info["left"] and term.get("volno"):      # vlevo až za záložkami
+                    x += max(0, term["volno"][0] + info["gap"] - c["x"] - info["offset"])
                 lim = walk_limit(term, c, x, g["width"], info["left"],
                                  bar_of.get(info["term"]) if has_bar(term) else None, info["gap"])
                 self.report("meze", info["num"], lim)
                 x0 = x
                 x += (1 if info["left"] else -1) * min(info["walk"], lim)
-                y = max(area["y"], c["y"] - g["height"] + 2)
+                # lišta se záložkami je vysoká: u horního okraje smí přes něj horní třetina okna postavičky
+                # (místo na emote nad hlavou), jinak by postavička visela pod lištou v textu terminálu
+                pres = g["height"] // 3 if term.get("volno") else 0
+                y = max(area["y"] - pres, c["y"] - g["height"] + 2)
                 rect = {"x": x, "y": y, "width": g["width"], "height": g["height"]}
                 if info["cover"] == "navrchu" or not self._covered(ws, term, rect):
                     rest.setdefault(_id(term), []).append({"x": x0, "width": g["width"], "info": info})
@@ -367,11 +377,15 @@ class Rozmisteni:
                         lo = max(lo, r["x"] + r["width"] + r["info"]["gap"])
                     else:
                         hi = min(hi, r["x"] - r["info"]["gap"])
+                if term.get("volno"):
+                    lo, hi = max(lo, term["volno"][0] + PAD), min(hi, term["volno"][1])
                 free = max(0, math.floor(hi - lo))
                 aktivni = ws.aktivni is not None and _id(ws.aktivni) == _id(term)
                 # od = začátek volného místa, k1–k2 = kde může být text lišty (mezi ikonou a tlačítky)
                 k1 = off if pet_left else IKONA_PAD
                 k2 = f["width"] - (IKONA_PAD if pet_left else off)
+                if term.get("volno"):
+                    k1 = k2 = 0         # text lišty je v záložce: nic nezakrývat
                 self.report("lista", ti["num"], ",".join(_num(v) for v in (f["x"], f["y"], f["width"], h, free,
                                                                            1 if aktivni else 0,
                                                                            math.floor(lo - f["x"]), k1, k2))

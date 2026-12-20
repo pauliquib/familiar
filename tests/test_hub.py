@@ -72,6 +72,8 @@ def test_adopt_live_claude_with_terminal(monkeypatch):
     monkeypatch.setattr(hub, "_stat", lambda pid: tree.get(pid))
     monkeypatch.setattr(hub, "pid_alive", lambda pid, source=None: pid in (50, 60))
     monkeypatch.setattr(hub.os, "listdir", lambda path: ["50", "60", "70", "abc"])
+    if hub.WIN:         # procesy nejsou v /proc
+        monkeypatch.setattr(hub, "pids", lambda: [50, 60, 70])
     h = Hub(reap=False)
     assert h.adopt_live(0) == 1                 # 60 nemá terminál, 70 není claude
     fam = h.fams[50]

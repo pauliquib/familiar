@@ -746,6 +746,7 @@ class Kresba:
     ohně). Styl je efektivní slovník podle docs/titulky.md (reakce už použité)."""
 
     def __init__(self, styl=None):
+        self.zakryva = True     # podklad pod textem plnou barvou lišty (False: lišta prosvítá)
         self._rozvrhy = _LRU(12)
         self._vrstvy = _LRU(40)
         self._citac = 0
@@ -1332,7 +1333,8 @@ class Kresba:
             return
         zakryv = QColor(lista) if lista is not None else barva_listy(True)
         zakryv.setAlpha(255)
-        p.fillRect(rect, zakryv)                         # zakryje původní text titulku
+        if self.zakryva:
+            p.fillRect(rect, zakryv)                     # zakryje původní text titulku
         if druh == "lista":
             return
         p.setRenderHint(_AA, True)

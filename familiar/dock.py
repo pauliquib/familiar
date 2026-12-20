@@ -1006,6 +1006,9 @@ class Perches:
                 w = self.windows[fam.key] = Perch(self.hub, fam, self.scale, self.place, self.menu,
                                                   self.strana, self.odpoved, self.vz)
                 w.mys = self.mys
+            if w.term != fam.term:      # Windows: záložka přešla do jiného okna terminálu
+                w.term = fam.term
+                w._title()
             fam.meze = self._meze(w)
             anim, i, look = fam.update(now)
             w.set((self.hub.skin, anim, i, look, fam.fade), fam.title_state,     # titulek musí být hotový dřív,

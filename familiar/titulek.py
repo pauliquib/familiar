@@ -932,7 +932,8 @@ def git_info(cwd, now=None):
 NAZVY_TERMINALU = {     # jméno procesu (hub.TERMINALS) → co terminál připisuje za titulek
     "kitty": "kitty", "konsole": "Konsole", "alacritty": "Alacritty", "foot": "foot", "wezterm-gui": "WezTerm",
     "ghostty": "Ghostty", "xterm": "XTerm", "gnome-terminal-": "Terminal", "yakuake": "Yakuake",
-    "terminator": "Terminator", "tilix": "Tilix", "kgx": "Console", "ptyxis": "Ptyxis"}
+    "terminator": "Terminator", "tilix": "Tilix", "kgx": "Console", "ptyxis": "Ptyxis",
+    "windowsterminal": "Windows Terminal"}
 _HOLA_JMENA = {n.lower() for n in NAZVY_TERMINALU.values()} | {k.rstrip("-").lower() for k in NAZVY_TERMINALU}
 IKONY_CC = "✳✢✶✻✽✺✹✸✷✵✴✦✧★☆⏺●○◉◌◇◆·•∙⋅*◐◑◒◓◴◵◶◷"   # ikony stavu a spinner Claude Code (a Gemini)
 VYCHOZI_TITULKY = {"claude code", "claude", "gemini", "gemini cli", "codex"}

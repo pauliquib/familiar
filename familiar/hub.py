@@ -85,11 +85,15 @@ def _stat(pid):
 
 
 def find_terminal(pid, depth=10, terminals=TERMINALS):
-    """PID emulátoru terminálu nad procesem (claude → shell → kitty), nebo None."""
+    """PID emulátoru terminálu nad procesem (claude → shell → kitty), nebo None.
+    Windows: u Windows Terminalu a konzole záporné číslo okna (win.id_okna)."""
     while pid and pid > 1 and depth:
         st = _stat(pid)
         if st is None:
             return None
+        okno = _win.okno_terminalu(pid, terminals) if WIN else None
+        if okno:
+            return okno
         if st[0] in terminals:
             return pid
         pid, depth = st[1], depth - 1
@@ -744,6 +748,9 @@ class Hub:
                     ev = {"ts": now, "kind": "session.end", "pid": fam.pid, "data": {"reason": "dead"}}
                     fam.fsm.feed(ev)
                     self._ohlas(fam, ev)
+                elif WIN and self.bind and fam.pid and fam.fsm.state != GONE:
+                    # záložka Windows Terminalu se dá přetáhnout do jiného okna
+                    fam.term = find_terminal(fam.pid, terminals=set(self.cfg["okno"]["terminaly"])) or fam.term
         for key in [k for k, f in self.fams.items()
                     if f.fsm.state == GONE and now - f.fsm.since >= self.cfg["postavicka"]["odchod_s"]]:
             self._zrus(self.fams[key])      # mrtvý proces: jeho požadavky už nikdo nezodpoví

@@ -19,7 +19,13 @@ SKOREPINY = {"bash", "sh", "dash", "zsh", "fish", "cmd", "powershell", "pwsh", "
              "python", "python3", "pythonw", "uv", "uvx", "conhost", "env"}
 AGENTI = {"claude", "node", "gemini", "codex"}
 MUTEX = "Local\\familiar-daemon"
-SNAPSHOT_S = 0.2    # seznam procesů se znovu čte nejvýš takhle často
+SNAPSHOT_S = 0.2    # seznam procesů (a oken konzolí) se znovu čte nejvýš takhle často
+# Windows Terminal: jeden proces vlastní všechna okna a skořápku spuštěnou mimo něj jen převezme
+# (výchozí terminál), takže nebývá mezi předky. Okno se pozná přes neviditelné PseudoConsoleWindow
+# každé záložky: patří procesu, který konzoli založil, a jeho vlastník (GW_OWNER) je okno terminálu.
+WT_OKNO, WT_LISTA, WT_PROCES = "CASCADIA_HOSTING_WINDOW_CLASS", "DRAG_BAR_WINDOW_CLASS", "windowsterminal"
+WT_TLACITKA = 138       # minimalizovat, maximalizovat, zavřít: 3 × 46 px vpravo na liště (bez měřítka)
+PSEUDO_OKNO, KONZOLE_OKNO = "PseudoConsoleWindow", "ConsoleWindowClass"
 
 if WIN:
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -58,7 +64,9 @@ if WIN:
     u32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
     u32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
     u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
-    for _f in ("IsWindowVisible", "IsIconic", "IsZoomed", "SetForegroundWindow", "BringWindowToTop"):
+    u32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    u32.FindWindowExW.restype = wt.HWND
+    for _f in ("IsWindow", "IsWindowVisible", "IsIconic", "IsZoomed", "SetForegroundWindow", "BringWindowToTop"):
         getattr(u32, _f).argtypes = [wt.HWND]
     u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
     u32.GetWindowLongW.restype = ctypes.c_long
@@ -156,19 +164,72 @@ def agent_pid(pid):
     return pid
 
 
-def najdi_terminal(pid, terminaly, hloubka=12):
-    """pid terminálu nad procesem (claude → pwsh → wezterm-gui), nebo None."""
-    for p, jmeno in predci(pid, hloubka):
-        if jmeno in terminaly:
-            return p
+_konzole_cache = {"cas": float("-inf"), "okna": {}}
+
+
+def _okna_trid(*tridy):
+    """[(hwnd, třída)] oken nejvyšší úrovně s některou z tříd."""
+    out, buf = [], ctypes.create_unicode_buffer(256)
+
+    def cb(h, lp):
+        if h and u32.GetClassNameW(h, buf, 256) and buf.value in tridy:
+            out.append((h, buf.value))
+        return True
+    u32.EnumWindows(WNDENUMPROC(cb), 0)
+    return out
+
+
+def _trida_okna(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    u32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def konzole(cerstve=False):
+    """{pid procesu, který založil konzoli: hwnd okna, ve kterém je vidět}: záložky Windows
+    Terminalu (PseudoConsoleWindow → vlastník) a samostatná okna konzole (krátce z cache)."""
+    now = time.monotonic()
+    if not cerstve and now - _konzole_cache["cas"] < SNAPSHOT_S:
+        return _konzole_cache["okna"]
+    out = {}
+    for h, trida in _okna_trid(PSEUDO_OKNO, KONZOLE_OKNO):
+        if trida == PSEUDO_OKNO:
+            cil = u32.GetWindow(h, 4)       # GW_OWNER
+            if not cil or _trida_okna(cil) != WT_OKNO:
+                continue
+        elif u32.IsWindowVisible(h):
+            cil = h
+        else:
+            continue
+        p = wt.DWORD()
+        u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value:
+            out[p.value] = cil
+    _konzole_cache.update(cas=now, okna=out)
+    return out
+
+
+def id_okna(hwnd):
+    """Identita terminálu určeného oknem, ne procesem: záporné hwnd (s pid se nesplete)."""
+    return -int(hwnd)
+
+
+def okno_terminalu(pid, terminaly):
+    """id_okna okna, ve kterém je vidět konzole založená procesem pid (záložka Windows Terminalu,
+    samostatné okno konzole), nebo None. Předky prochází hub.find_terminal."""
+    hwnd = konzole().get(pid)
+    if hwnd and (WT_PROCES in terminaly or _trida_okna(hwnd) != WT_OKNO):
+        return id_okna(hwnd)
     return None
 
 
 def tty_of(pid, terminaly):
-    """Náhrada tty: proces přímo pod terminálem (skořápka v panelu/záložce), nebo 0.
-    Dva procesy claude ve stejné záložce mají stejnou; v jiné záložce jinou."""
-    pred = None
+    """Náhrada tty: proces, který založil konzoli, nebo proces přímo pod terminálem (skořápka
+    v panelu/záložce), nebo 0. Dva procesy claude ve stejné záložce mají stejnou; v jiné jinou."""
+    pred, okna = None, konzole()
     for p, jmeno in predci(pid):
+        if p in okna:
+            return p
         if jmeno in terminaly:
             return pred or 0
         pred = p
@@ -271,6 +332,21 @@ class Spojeni:
         u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
         return p.value
 
+    def ident(self, hwnd):
+        """Čím se okno páruje s Familiar.term: okna Windows Terminalu a konzole svým id_okna
+        (všechna okna terminálu má jeden proces), ostatní pid procesu."""
+        return id_okna(hwnd) if self.trida(hwnd) in (WT_OKNO, KONZOLE_OKNO) else self.pid(hwnd)
+
+    def lista_wt(self, hwnd):
+        """Volná část lišty Windows Terminalu vpravo od záložek [x, y, š, v] fyzicky, nebo None
+        (celá obrazovka, záložky vypnuté v liště)."""
+        d = u32.FindWindowExW(hwnd, None, WT_LISTA, None)
+        r = wt.RECT()
+        if not d or not u32.IsWindowVisible(d) or not u32.GetWindowRect(d, ctypes.byref(r)):
+            return None
+        r = _rect(r)
+        return r if r[2] > 0 and r[3] > 0 else None
+
     def text(self, hwnd):
         n = u32.GetWindowTextLengthW(hwnd)
         if n <= 0:
@@ -323,12 +399,21 @@ class Spojeni:
         normal = not tool and not owner
         # klientská oblast okna s vlastní lištou (Windows Terminal) začíná nahoře rámečku
         c = [max(c[0], f[0]), max(c[1], f[1]), min(c[2], f[2]), min(c[3], f[3])]
-        return {"internalId": str(hwnd), "resourceClass": self.trida(hwnd), "pid": self.pid(hwnd),
+        lista = self.lista_wt(hwnd) if self.trida(hwnd) == WT_OKNO else None
+        if lista is not None:       # lištu se záložkami kreslí terminál sám v klientské oblasti
+            dole = c[1] + c[3]
+            c[1] = min(dole, max(c[1], lista[1] + lista[3]))
+            c[3] = dole - c[1]
+        m = {"internalId": str(hwnd), "resourceClass": self.trida(hwnd), "pid": self.ident(hwnd),
                 "caption": self.text(hwnd) if s_titulkem else "",
                 "normalWindow": normal, "dialog": bool(owner) and not tool,
                 "minimized": bool(u32.IsIconic(hwnd)) or self._cloaked(hwnd),
                 "onAllDesktops": True, "desktops": [], "activities": [],
                 "clientGeometry": self.prevod(c), "frameGeometry": self.prevod(f)}
+        if lista is not None:
+            v = self.prevod(lista)
+            m["volno"] = (v["x"], max(v["x"], v["x"] + v["width"] - WT_TLACITKA))
+        return m
 
     # --- seznam a stav ---
 
@@ -351,16 +436,17 @@ class Spojeni:
         self._tridy = {h: t for h, t in self._tridy.items() if h in zive}
         out = []
         for hwnd in ids:
-            pid = self.pid(hwnd)
-            if bez_pid is not None and pid == bez_pid:
+            if bez_pid is not None and self.pid(hwnd) == bez_pid:
                 continue
-            m = self.model(hwnd, pid in titulky_pro)
+            m = self.model(hwnd, self.ident(hwnd) in titulky_pro)
             if m is not None:
                 out.append(m)
         return out, 0
 
     def okno_pid(self, pid):
-        """Nejvyšší normální viditelné okno procesu pid, nebo None."""
+        """Nejvyšší normální viditelné okno procesu pid (nebo okno s id_okna pid), nebo None."""
+        if pid and pid < 0:
+            return -pid if u32.IsWindow(-pid) else None
         for hwnd in reversed(self.klienti()):
             if self.pid(hwnd) == pid:
                 m = self.model(hwnd)
@@ -373,7 +459,7 @@ class Spojeni:
 
     def aktivni_pid(self):
         h = self.aktivni()
-        return self.pid(h) if h else 0
+        return self.ident(h) if h else 0
 
     def wm(self):
         return "Windows (DWM)"

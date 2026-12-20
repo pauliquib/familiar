@@ -242,6 +242,7 @@ class Okno(QWidget):
             zmena = True
         if zmena_textu or aktivni != self.aktivni or zakryt != self.zakryt:
             self.text, self.aktivni, self.zakryt = text, aktivni, zakryt
+            self.kresba.zakryva = zakryt
             zmena = True
         if not prechod:
             self._prechod, self._stary = None, None     # přechody se nesmí: rozběhlý se zruší (skok)
@@ -460,6 +461,9 @@ def _posledni(fam):
 def _zije(pid):
     """Proces běží (i Gemini a Codex, proto ne hub.pid_alive podle jména claude)."""
     try:
+        if os.name == "nt":
+            from familiar import win
+            return win.bezi(int(pid))
         return os.path.isdir(f"/proc/{int(pid)}")
     except (TypeError, ValueError):
         return False
@@ -528,6 +532,11 @@ class Zapsane:
 
 
 def _jmeno_procesu(pid):
+    if os.name == "nt":
+        from familiar import win
+        if pid and pid < 0:         # terminál určený oknem (win.id_okna)
+            return win.WT_PROCES
+        return (win.stat(pid) or ("",))[0]
     try:
         with open(f"/proc/{pid}/comm") as f:
             return f.read().strip()
@@ -809,6 +818,8 @@ class Titulky:
         aktivni = lista["aktivni"] if lista else True
         w.nastav_styl(styl, klic, smi)  # velikost obsahu už podle nového stylu; starý obraz se odchytí před ním
         zakryt = not (w.kresba.pozadi == "zadne" and t_cfg["prepsat"])
+        if lista and lista.get("kryt") == (0, 0):       # lišta se záložkami (Windows Terminal): není co zakrývat
+            zakryt = False
         sirka, poloha = self._rozvrh(w.kresba, kresli, caption, vyska, lista, zakryt)
         animuje = bool(smi and kresli and w.kresba.animuje and (aktivni or not w.kresba.jen_aktivni))
         t = (hodiny() - self.t0) if smi else 0.0

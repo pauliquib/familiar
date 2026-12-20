@@ -294,7 +294,7 @@ def titulky_check(cfg, pid):
             detail += (" (Claude Code titulek přepisuje po svém; vypne to env CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1"
                        " v ~/.claude/settings.json)")
     backend = okna.zvol(cfg["okno"]["backend"])[0]
-    if backend not in ("kwin", "x11", "gnome"):
+    if backend not in ("kwin", "x11", "gnome", "win"):
         return None, name, f"{detail}; backend {backend} perch neumí, titulek se nekreslí"
     if pid and paths.daemon_mode() == "dock":
         return None, name, f"{detail}; daemon běží v režimu dock, titulek se kreslí jen v perch"
